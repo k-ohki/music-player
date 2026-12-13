@@ -7,6 +7,7 @@
 - タグの読み込み：`lofty`（ID3 のタイトル・アーティスト・アルバム・曲番号・再生時間）
 - 差分スキャン：更新日時が変わったファイルだけタグを読み直します。消えたファイルは自動でDBから削除します
 - プレイリスト：SQLite に保存（作成・名前変更・削除・曲の追加・ドラッグでの並べ替え）。ファイルが消えた曲は再スキャン時にプレイリストからも外れます
+- 続き再生：最後に聴いていた曲・位置・再生リストを覚えていて、起動時にそこから再開できます（一時停止状態で復元）
 - 機能：検索、シャッフル、リピート（全曲/1曲）、シーク、音量、OS のメディアキー、キーボード操作（Space / ← → / ↑ ↓）
 
 ## 事前準備（初回のみ）
@@ -25,6 +26,11 @@ cargo install sccache --locked
 
 - macOS：Xcode Command Line Tools が必要です
 - Windows：MSVC Build Tools と WebView2 が必要です（WebView2 は Windows 11 なら標準で入っています）
+
+## CI ビルド
+
+`main` への push と PR ごとに GitHub Actions で macOS（Universal：Apple Silicon/Intel）と Windows（MSI・NSIS インストーラ）をビルドし、成果物を Artifacts に保存します。
+コード署名はしていないため、macOS では初回起動時に「右クリック → 開く」が必要です。
 
 ## 開発・ビルド
 

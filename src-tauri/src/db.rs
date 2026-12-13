@@ -14,12 +14,9 @@ pub struct Track {
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
-    pub track_no: Option<i64>,
     pub duration_ms: i64,
-    pub play_count: i64,
 }
 
-#[derive(Debug, Serialize)]
 pub struct Folder {
     pub id: i64,
     pub path: String,
@@ -95,11 +92,6 @@ pub fn add_folder(conn: &Connection, path: &str) -> rusqlite::Result<i64> {
         params![path, now()],
     )?;
     conn.query_row("SELECT id FROM folders WHERE path = ?1", [path], |r| r.get(0))
-}
-
-pub fn remove_folder(conn: &Connection, id: i64) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM folders WHERE id = ?1", [id])?;
-    Ok(())
 }
 
 struct Meta {
@@ -192,19 +184,17 @@ pub fn scan_folder(conn: &mut Connection, folder_id: i64, root: &str) -> rusqlit
     Ok(res)
 }
 
-pub fn list_tracks(conn: &Connection, query: Option<&str>) -> rusqlite::Result<Vec<Track>> {
-    let q = query.map(str::trim).unwrap_or("");
-    let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-    let mut st = conn.prepare(
-        "SELECT id, path, title, artist, album, track_no, duration_ms, play_count FROM tracks
-         WHERE ?1 = '' OR title LIKE ?2 ESCAPE '\\' OR artist LIKE ?2 ESCAPE '\\' OR album LIKE ?2 ESCAPE '\\'
-         ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, track_no, title COLLATE NOCASE",
-    )?;
-    let rows = st.query_map(params![q, like], row_to_track)?;
+pub fn list_tracks(conn: &Connection) -> rusqlite::Result<Vec<Track>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {TRACK_COLS} FROM tracks t
+         ORDER BY t.artist COLLATE NOCASE, t.album COLLATE NOCASE, t.track_no, t.title COLLATE NOCASE"
+    ))?;
+    let rows = st.query_map([], row_to_track)?;
     rows.collect()
 }
 
-/// SELECT id, path, title, artist, album, track_no, duration_ms, play_count の順で取る前提
+const TRACK_COLS: &str = "t.id, t.path, t.title, t.artist, t.album, t.duration_ms";
+
 fn row_to_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
     Ok(Track {
         id: r.get(0)?,
@@ -212,9 +202,7 @@ fn row_to_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
         title: r.get(2)?,
         artist: r.get(3)?,
         album: r.get(4)?,
-        track_no: r.get(5)?,
-        duration_ms: r.get(6)?,
-        play_count: r.get(7)?,
+        duration_ms: r.get(5)?,
     })
 }
 
@@ -225,19 +213,16 @@ pub struct Playlist {
     pub id: i64,
     pub name: String,
     pub count: i64,
-    pub duration_ms: i64,
 }
 
 pub fn list_playlists(conn: &Connection) -> rusqlite::Result<Vec<Playlist>> {
     let mut st = conn.prepare(
-        "SELECT p.id, p.name, COUNT(t.id), COALESCE(SUM(t.duration_ms), 0)
-         FROM playlists p
+        "SELECT p.id, p.name, COUNT(pt.track_id) FROM playlists p
          LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
-         LEFT JOIN tracks t ON t.id = pt.track_id
          GROUP BY p.id ORDER BY p.name COLLATE NOCASE",
     )?;
     let rows = st.query_map([], |r| {
-        Ok(Playlist { id: r.get(0)?, name: r.get(1)?, count: r.get(2)?, duration_ms: r.get(3)? })
+        Ok(Playlist { id: r.get(0)?, name: r.get(1)?, count: r.get(2)? })
     })?;
     rows.collect()
 }
@@ -269,11 +254,10 @@ pub fn delete_playlist(conn: &Connection, id: i64) -> rusqlite::Result<()> {
 }
 
 pub fn playlist_tracks(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Track>> {
-    let mut st = conn.prepare(
-        "SELECT t.id, t.path, t.title, t.artist, t.album, t.track_no, t.duration_ms, t.play_count
-         FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
-         WHERE pt.playlist_id = ?1 ORDER BY pt.position",
-    )?;
+    let mut st = conn.prepare(&format!(
+        "SELECT {TRACK_COLS} FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+         WHERE pt.playlist_id = ?1 ORDER BY pt.position"
+    ))?;
     let rows = st.query_map([id], row_to_track)?;
     rows.collect()
 }
@@ -283,7 +267,7 @@ pub fn set_playlist_tracks(conn: &mut Connection, id: i64, track_ids: &[i64]) ->
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", [id])?;
     insert_entries(&tx, id, 0, track_ids)?;
-    tx.execute("UPDATE playlists SET updated_at = ?2 WHERE id = ?1", params![id, now()])?;
+    touch(&tx, id)?;
     tx.commit()
 }
 
@@ -296,8 +280,13 @@ pub fn append_to_playlist(conn: &mut Connection, id: i64, track_ids: &[i64]) -> 
         |r| r.get(0),
     )?;
     insert_entries(&tx, id, next, track_ids)?;
-    tx.execute("UPDATE playlists SET updated_at = ?2 WHERE id = ?1", params![id, now()])?;
+    touch(&tx, id)?;
     tx.commit()
+}
+
+fn touch(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("UPDATE playlists SET updated_at = ?2 WHERE id = ?1", params![id, now()])?;
+    Ok(())
 }
 
 fn insert_entries(conn: &Connection, id: i64, start: i64, track_ids: &[i64]) -> rusqlite::Result<()> {
