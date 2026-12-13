@@ -8,6 +8,9 @@ type Track = {
   artist: string | null;
   album: string | null;
   duration_ms: number;
+  bitrate: number;
+  sample_rate: number;
+  channels: number;
 };
 type Playlist = { id: number; name: string; count: number };
 type ScanResult = { added: number; updated: number; removed: number };
@@ -72,25 +75,32 @@ function renderSource() {
 function renderList() {
   listEl.innerHTML = tracks
     .map(
-      (t, i) => `<li data-i="${i}" draggable="${canReorder()}">
-        <span class="t">${esc(label(t))}</span><span class="d">${fmt(t.duration_ms / 1000)}</span></li>`,
+      (t, i) => `<li data-i="${i}" draggable="${canReorder()}"><span class="n">${i + 1}.</span>
+        <span class="t">${esc(label(t))}</span><span class="a">${esc(t.album ?? "")}</span>
+        <span class="d">${fmt(t.duration_ms / 1000)}</span></li>`,
     )
     .join("");
   renderMarks();
 }
 
-/** 選択・再生中のハイライトと、下部の曲数表示 */
+const sumTime = (ts: Track[]) => fmt(ts.reduce((a, t) => a + t.duration_ms, 0) / 1000);
+
+/** 選択・再生中のハイライトと、下部の曲数・合計時間 */
 function renderMarks() {
   [...listEl.children].forEach((li, i) => {
     li.classList.toggle("sel", selected.has(i));
     li.classList.toggle("active", tracks[i]?.id === current?.id);
   });
-  const total = tracks.reduce((a, t) => a + t.duration_ms, 0) / 1000;
-  setStatus(`${tracks.length} 曲・${fmt(total)}${selected.size ? `・${selected.size} 曲選択中` : ""}`);
+  setStatus(`${tracks.length} 曲 / ${sumTime(tracks)}`);
+  $("sel").textContent = selected.size ? `選択 ${selected.size} 曲 / ${sumTime(selectedTracks())}` : "";
 }
 
 function renderNow() {
   $("now").textContent = current ? label(current) : "— no track —";
+  $("kbps").textContent = current?.bitrate ? `${current.bitrate} kbps` : "—";
+  $("khz").textContent = current?.sample_rate ? `${(current.sample_rate / 1000).toFixed(1)} kHz` : "—";
+  $("ch").textContent = !current?.channels ? "—" : current.channels === 1 ? "mono" : "stereo";
+  updateMarquee();
   $("play").textContent = audio.paused ? "▶" : "⏸";
   $("state").textContent = !current ? "STOP" : audio.paused ? "PAUSE" : "PLAY";
   $("shuffle").classList.toggle("on", shuffle);
@@ -98,6 +108,51 @@ function renderNow() {
   $("repeat").textContent = repeat === "one" ? "↻1" : "↻";
   renderMarks();
 }
+
+/** 表示幅に収まらない曲名だけ横に流す */
+function updateMarquee() {
+  const box = $("now").parentElement!, span = $("now");
+  box.classList.remove("scroll");
+  const over = span.scrollWidth - box.clientWidth;
+  if (over > 0) {
+    box.style.setProperty("--dist", `${span.scrollWidth + 3 * parseFloat(getComputedStyle(span).fontSize)}px`);
+    box.style.setProperty("--dur", `${Math.max(6, span.scrollWidth / 30)}s`);
+    box.classList.add("scroll");
+  }
+}
+window.addEventListener("resize", updateMarquee);
+
+// ---- 表示設定（密度・配色・表示項目） ----
+type Ui = { density: string; theme: string; colNum: boolean; colAlbum: boolean; colTime: boolean };
+const uiDefault: Ui = { density: "compact", theme: "classic", colNum: true, colAlbum: false, colTime: true };
+let ui: Ui = { ...uiDefault };
+try { ui = { ...uiDefault, ...JSON.parse(store.get("ui") ?? "{}") }; } catch { /* 既定値 */ }
+
+function applyUi() {
+  const b = document.body;
+  b.dataset.density = ui.density;
+  b.dataset.theme = ui.theme;
+  b.classList.toggle("col-num", ui.colNum);
+  b.classList.toggle("col-album", ui.colAlbum);
+  b.classList.toggle("col-time", ui.colTime);
+  store.set("ui", JSON.stringify(ui));
+  updateMarquee();
+}
+
+const form = $<HTMLFormElement>("settings-form");
+function openSettings() {
+  for (const [k, v] of Object.entries(ui)) {
+    const el = form.elements.namedItem(k) as HTMLInputElement | HTMLSelectElement;
+    if (el instanceof HTMLInputElement && el.type === "checkbox") el.checked = v as boolean;
+    else el.value = v as string;
+  }
+  $<HTMLDialogElement>("settings").showModal();
+}
+form.addEventListener("change", (e) => {
+  const el = e.target as HTMLInputElement;
+  ui = { ...ui, [el.name]: el.type === "checkbox" ? el.checked : el.value };
+  applyUi();
+});
 
 // ---- データ ----
 const fetchList = (key: string) =>
@@ -371,8 +426,15 @@ async function restoreResume() {
 
 // ---- イベント ----
 let lastSaved = 0;
+let showRemain = store.get("remain") === "true";
+const renderTime = () =>
+  ($("time").textContent = showRemain && audio.duration
+    ? `-${fmt(audio.duration - audio.currentTime)}`
+    : fmt(audio.currentTime));
+$("time").addEventListener("click", () => { showRemain = !showRemain; store.set("remain", String(showRemain)); renderTime(); });
+
 audio.addEventListener("timeupdate", () => {
-  $("time").textContent = fmt(audio.currentTime);
+  renderTime();
   if (!seeking && audio.duration) seek.value = String((audio.currentTime / audio.duration) * 1000);
   if (Math.abs(audio.currentTime - lastSaved) >= 5) { lastSaved = audio.currentTime; saveResume(); }
 });
@@ -396,6 +458,8 @@ volume.addEventListener("input", () => setVolume(Number(volume.value)));
 const on = (id: string, fn: () => unknown) =>
   $(id).addEventListener("click", () => Promise.resolve(fn()).catch(fail));
 on("play", togglePlay);
+on("stop", stop);
+on("settings-btn", openSettings);
 on("prev", prev);
 on("next", () => step(1));
 on("shuffle", () => { shuffle = !shuffle; store.set("shuffle", String(shuffle)); renderNow(); });
@@ -443,7 +507,7 @@ listEl.addEventListener("dblclick", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (dlg.open || (e.target instanceof HTMLInputElement && e.target.type !== "range")) return;
+  if (document.querySelector("dialog[open]") || (e.target instanceof HTMLInputElement && e.target.type !== "range")) return;
   const key = e.key.toLowerCase();
   if (e.code === "Space") { e.preventDefault(); togglePlay(); }
   else if (key === "enter" && selected.size) playFromList(Math.min(...selected));
@@ -464,6 +528,7 @@ if ("mediaSession" in navigator) {
 }
 
 // ---- 起動 ----
+applyUi();
 setVolume(Number(store.get("volume") ?? 80));
 shuffle = store.get("shuffle") === "true";
 repeat = (store.get("repeat") as Repeat) ?? "off";

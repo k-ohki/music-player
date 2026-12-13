@@ -15,6 +15,9 @@ pub struct Track {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub duration_ms: i64,
+    pub bitrate: i64,
+    pub sample_rate: i64,
+    pub channels: i64,
 }
 
 pub struct Folder {
@@ -56,6 +59,9 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             album       TEXT,
             track_no    INTEGER,
             duration_ms INTEGER NOT NULL DEFAULT 0,
+            bitrate     INTEGER NOT NULL DEFAULT 0,
+            sample_rate INTEGER NOT NULL DEFAULT 0,
+            channels    INTEGER NOT NULL DEFAULT 0,
             mtime       INTEGER NOT NULL DEFAULT 0,
             play_count  INTEGER NOT NULL DEFAULT 0,
             last_played INTEGER
@@ -77,6 +83,18 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         CREATE INDEX IF NOT EXISTS idx_pt_track ON playlist_tracks(track_id);
         "#,
     )?;
+    // v0.1 の DB には音声情報の列がない → 追加して次回スキャンで全曲を読み直す
+    let has_bitrate: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'bitrate'")?
+        .exists([])?;
+    if !has_bitrate {
+        conn.execute_batch(
+            "ALTER TABLE tracks ADD COLUMN bitrate INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE tracks ADD COLUMN sample_rate INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE tracks ADD COLUMN channels INTEGER NOT NULL DEFAULT 0;
+             UPDATE tracks SET mtime = 0;",
+        )?;
+    }
     Ok(conn)
 }
 
@@ -100,6 +118,9 @@ struct Meta {
     album: Option<String>,
     track_no: Option<i64>,
     duration_ms: i64,
+    bitrate: i64,
+    sample_rate: i64,
+    channels: i64,
 }
 
 fn read_meta(path: &Path) -> Meta {
@@ -107,10 +128,14 @@ fn read_meta(path: &Path) -> Meta {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut m = Meta { title: fallback, artist: None, album: None, track_no: None, duration_ms: 0 };
+    let mut m = Meta { title: fallback, artist: None, album: None, track_no: None, duration_ms: 0, bitrate: 0, sample_rate: 0, channels: 0 };
     let Ok(probe) = Probe::open(path) else { return m };
     let Ok(tagged) = probe.read() else { return m };
-    m.duration_ms = tagged.properties().duration().as_millis() as i64;
+    let pr = tagged.properties();
+    m.duration_ms = pr.duration().as_millis() as i64;
+    m.bitrate = pr.audio_bitrate().unwrap_or(0) as i64;
+    m.sample_rate = pr.sample_rate().unwrap_or(0) as i64;
+    m.channels = pr.channels().unwrap_or(0) as i64;
     if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
         if let Some(t) = tag.title().filter(|t| !t.trim().is_empty()) {
             m.title = t.into_owned();
@@ -137,11 +162,13 @@ pub fn scan_folder(conn: &mut Connection, folder_id: i64, root: &str) -> rusqlit
     {
         let mut get = tx.prepare("SELECT mtime FROM tracks WHERE path = ?1")?;
         let mut upsert = tx.prepare(
-            "INSERT INTO tracks(folder_id, path, title, artist, album, track_no, duration_ms, mtime)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO tracks(folder_id, path, title, artist, album, track_no, duration_ms, mtime,
+                                bitrate, sample_rate, channels)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(path) DO UPDATE SET
                title=excluded.title, artist=excluded.artist, album=excluded.album,
-               track_no=excluded.track_no, duration_ms=excluded.duration_ms, mtime=excluded.mtime",
+               track_no=excluded.track_no, duration_ms=excluded.duration_ms, mtime=excluded.mtime,
+               bitrate=excluded.bitrate, sample_rate=excluded.sample_rate, channels=excluded.channels",
         )?;
         for entry in WalkDir::new(root).follow_links(true).into_iter().filter_map(Result::ok) {
             let p = entry.path();
@@ -163,7 +190,8 @@ pub fn scan_folder(conn: &mut Connection, folder_id: i64, root: &str) -> rusqlit
             }
             let m = read_meta(p);
             upsert.execute(params![
-                folder_id, path_s, m.title, m.artist, m.album, m.track_no, m.duration_ms, mtime
+                folder_id, path_s, m.title, m.artist, m.album, m.track_no, m.duration_ms, mtime,
+                m.bitrate, m.sample_rate, m.channels
             ])?;
             if existing.is_some() { res.updated += 1 } else { res.added += 1 }
         }
@@ -193,7 +221,8 @@ pub fn list_tracks(conn: &Connection) -> rusqlite::Result<Vec<Track>> {
     rows.collect()
 }
 
-const TRACK_COLS: &str = "t.id, t.path, t.title, t.artist, t.album, t.duration_ms";
+const TRACK_COLS: &str =
+    "t.id, t.path, t.title, t.artist, t.album, t.duration_ms, t.bitrate, t.sample_rate, t.channels";
 
 fn row_to_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
     Ok(Track {
@@ -203,6 +232,9 @@ fn row_to_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
         artist: r.get(3)?,
         album: r.get(4)?,
         duration_ms: r.get(5)?,
+        bitrate: r.get(6)?,
+        sample_rate: r.get(7)?,
+        channels: r.get(8)?,
     })
 }
 
