@@ -1,0 +1,137 @@
+:root {
+  --bg: #16181d;
+  --panel: #22252c;
+  --edge: #33373f;
+  --text: #d7dae0;
+  --muted: #868b96;
+  --lcd-bg: #0b120b;
+  --lcd: #6cf28a;
+  --accent: #f2b84b;
+  font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; user-select: none; }
+
+.deck { display: flex; flex-direction: column; height: 100vh; padding: 10px; gap: 8px; }
+
+.lcd {
+  background: var(--lcd-bg);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 10px 12px 8px;
+  color: var(--lcd);
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+}
+.lcd-row { display: flex; justify-content: space-between; align-items: baseline; }
+.time { font-size: 28px; letter-spacing: 2px; text-shadow: 0 0 6px #6cf28a66; }
+.state { font-size: 11px; opacity: 0.7; }
+.marquee { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 4px 0 8px; }
+
+input[type="range"] { accent-color: var(--lcd); width: 100%; margin: 0; }
+.controls .volume { accent-color: var(--accent); width: 90px; margin-left: auto; }
+
+.controls, .toolbar { display: flex; align-items: center; gap: 6px; }
+
+button {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  min-width: 34px;
+  height: 30px;
+  font-size: 14px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--muted); }
+button:active { transform: translateY(1px); }
+button.primary { color: var(--lcd); min-width: 44px; }
+button.toggle.on { color: var(--accent); border-color: var(--accent); }
+
+#search {
+  flex: 1;
+  height: 30px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  padding: 0 8px;
+  user-select: text;
+}
+
+.list {
+  flex: 1;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+}
+.list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  cursor: default;
+  border-bottom: 1px solid #2a2d34;
+}
+.list li:hover { background: #2a2e36; }
+.list li.active { color: var(--lcd); background: #1c2a1f; }
+.list .t { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.list .d { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.status { color: var(--muted); font-size: 11px; min-height: 14px; }
+
+/* ---- プレイリスト ---- */
+body:not(.in-playlist) .pl-only,
+body.in-playlist .lib-only { display: none; }
+
+select {
+  height: 30px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  padding: 0 6px;
+}
+#source { flex: 1; min-width: 0; }
+body.in-playlist #source { color: var(--accent); border-color: #5a4a2a; }
+
+.list li.sel { background: #2d3a52; }
+.list li.sel.active { background: #2a4434; }
+.list li[draggable="true"] { cursor: grab; }
+.list li.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.list li.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+
+dialog {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 14px;
+  width: min(320px, 90vw);
+}
+dialog::backdrop { background: #0008; }
+dialog p { margin: 0 0 10px; }
+dialog select, dialog input {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+}
+dialog input {
+  height: 30px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  padding: 0 8px;
+  user-select: text;
+}
+dialog [hidden] { display: none; }
+.dlg-buttons { display: flex; flex-direction: row-reverse; gap: 6px; margin-top: 4px; }
+.dlg-buttons button { padding: 0 12px; }

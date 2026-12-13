@@ -1,0 +1,28 @@
+[package]
+name = "tinydeck"
+version = "0.1.0"
+description = "Lightweight local MP3 player"
+edition = "2021"
+
+[lib]
+name = "tinydeck_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+# SQLite は小さいので静的リンク（OS 差異を避けるため）
+rusqlite = { version = "0.32", features = ["bundled"] }
+lofty = "0.22"
+walkdir = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
