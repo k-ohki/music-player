@@ -1,11 +1,11 @@
 [package]
-name = "tinydeck"
+name = "music-player"
 version = "0.1.0"
 description = "Lightweight local MP3 player"
 edition = "2021"
 
 [lib]
-name = "tinydeck_lib"
+name = "music_player_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

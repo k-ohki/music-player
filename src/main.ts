@@ -7,44 +7,41 @@ type Track = {
   title: string;
   artist: string | null;
   album: string | null;
-  track_no: number | null;
   duration_ms: number;
-  play_count: number;
 };
-type Playlist = { id: number; name: string; count: number; duration_ms: number };
+type Playlist = { id: number; name: string; count: number };
 type ScanResult = { added: number; updated: number; removed: number };
 type Repeat = "off" | "all" | "one";
-type View = { kind: "library" } | { kind: "playlist"; id: number };
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const audio = $<HTMLAudioElement>("audio");
 const listEl = $<HTMLOListElement>("list");
 const seek = $<HTMLInputElement>("seek");
 const volume = $<HTMLInputElement>("volume");
 const search = $<HTMLInputElement>("search");
 const source = $<HTMLSelectElement>("source");
+const dlg = $<HTMLDialogElement>("dlg");
 
 // ---- 状態 ----
-let view: View = { kind: "library" };
+// リストは "lib"（ライブラリ）か "pl:<id>"（プレイリスト）で表す
+let view = "lib";
 let playlists: Playlist[] = [];
-let plFull: Track[] = []; // プレイリスト表示中：検索で絞る前の全曲（保存対象）
-let tracks: Track[] = []; // 画面に出している曲
-let idxMap: number[] = []; // tracks[i] が plFull の何番目か
+let all: Track[] = []; // 表示中リストの全曲（プレイリストならこの順で保存）
+let tracks: Track[] = []; // 検索で絞った表示分
+let idxMap: number[] = []; // tracks[i] が all の何番目か
 let selected = new Set<number>(); // tracks のインデックス
 let anchor = -1;
 
-let queue: Track[] = []; // 再生キュー（再生を始めたときの表示内容）
+let queue: Track[] = [];
 let queueKey = "";
 let current: Track | null = null;
 let shuffle = false;
 let repeat: Repeat = "off";
 let seeking = false;
 
-const viewKey = (v: View = view) => (v.kind === "library" ? "lib" : `pl:${v.id}`);
-const isPl = () => view.kind === "playlist";
-const plId = () => (view.kind === "playlist" ? view.id : -1);
+const isPl = () => view.startsWith("pl:");
+const plId = () => Number(view.slice(3));
 
-// ---- 設定の保存（失敗しても動くように） ----
 const store = {
   get(k: string) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* noop */ } },
@@ -68,25 +65,26 @@ function renderSource() {
   source.innerHTML =
     `<option value="lib">ライブラリ</option>` +
     playlists.map((p) => `<option value="pl:${p.id}">♫ ${esc(p.name)} (${p.count})</option>`).join("");
-  source.value = viewKey();
+  source.value = view;
   document.body.classList.toggle("in-playlist", isPl());
 }
 
 function renderList() {
-  const drag = canReorder();
   listEl.innerHTML = tracks
     .map(
-      (t, i) => `<li data-i="${i}" draggable="${drag}" class="${current?.id === t.id ? "active" : ""} ${selected.has(i) ? "sel" : ""}">
-        <span class="t">${esc(label(t))}</span>
-        <span class="d">${fmt(t.duration_ms / 1000)}</span></li>`,
+      (t, i) => `<li data-i="${i}" draggable="${canReorder()}">
+        <span class="t">${esc(label(t))}</span><span class="d">${fmt(t.duration_ms / 1000)}</span></li>`,
     )
     .join("");
-  const total = tracks.reduce((a, t) => a + t.duration_ms, 0) / 1000;
-  setStatus(`${tracks.length} 曲・${fmt(total)}${selected.size ? `・${selected.size} 曲選択中` : ""}`);
+  renderMarks();
 }
 
-function renderSelection() {
-  [...listEl.children].forEach((li, i) => li.classList.toggle("sel", selected.has(i)));
+/** 選択・再生中のハイライトと、下部の曲数表示 */
+function renderMarks() {
+  [...listEl.children].forEach((li, i) => {
+    li.classList.toggle("sel", selected.has(i));
+    li.classList.toggle("active", tracks[i]?.id === current?.id);
+  });
   const total = tracks.reduce((a, t) => a + t.duration_ms, 0) / 1000;
   setStatus(`${tracks.length} 曲・${fmt(total)}${selected.size ? `・${selected.size} 曲選択中` : ""}`);
 }
@@ -96,101 +94,94 @@ function renderNow() {
   $("play").textContent = audio.paused ? "▶" : "⏸";
   $("state").textContent = !current ? "STOP" : audio.paused ? "PAUSE" : "PLAY";
   $("shuffle").classList.toggle("on", shuffle);
-  const r = $("repeat");
-  r.classList.toggle("on", repeat !== "off");
-  r.textContent = repeat === "one" ? "↻1" : "↻";
-  [...listEl.children].forEach((li, i) => li.classList.toggle("active", tracks[i]?.id === current?.id));
+  $("repeat").classList.toggle("on", repeat !== "off");
+  $("repeat").textContent = repeat === "one" ? "↻1" : "↻";
+  renderMarks();
 }
 
 // ---- データ ----
+const fetchList = (key: string) =>
+  key === "lib"
+    ? invoke<Track[]>("list_tracks")
+    : invoke<Track[]>("playlist_tracks", { id: Number(key.slice(3)) });
+
 async function loadPlaylists() {
   playlists = await invoke<Playlist[]>("list_playlists");
-  if (isPl() && !playlists.some((p) => p.id === plId())) view = { kind: "library" };
+  if (isPl() && !playlists.some((p) => p.id === plId())) view = "lib";
   renderSource();
 }
 
-async function loadTracks() {
+function applyFilter() {
   const q = search.value.trim().toLowerCase();
-  if (view.kind === "library") {
-    tracks = await invoke<Track[]>("list_tracks", { query: q || null });
-    idxMap = [];
-  } else {
-    plFull = await invoke<Track[]>("playlist_tracks", { id: view.id });
-    applyFilter(q);
-  }
+  tracks = [];
+  idxMap = [];
+  all.forEach((t, i) => {
+    if (!q || `${t.title} ${t.artist ?? ""} ${t.album ?? ""}`.toLowerCase().includes(q)) {
+      tracks.push(t);
+      idxMap.push(i);
+    }
+  });
   selected.clear();
   anchor = -1;
   renderList();
 }
 
-function applyFilter(q: string) {
-  idxMap = [];
-  tracks = [];
-  plFull.forEach((t, i) => {
-    const hay = `${t.title} ${t.artist ?? ""} ${t.album ?? ""}`.toLowerCase();
-    if (!q || hay.includes(q)) { tracks.push(t); idxMap.push(i); }
-  });
+async function loadTracks() {
+  all = await fetchList(view);
+  applyFilter();
 }
 
-async function switchView(v: View) {
-  view = v;
-  store.set("view", viewKey());
+async function switchView(key: string) {
+  view = key;
+  store.set("view", view);
   search.value = "";
   renderSource();
   await loadTracks();
 }
 
-/** 編集したプレイリストを保存して再表示 */
-async function savePlaylist(next: Track[]) {
+/** プレイリストの全曲順を保存して再表示 */
+async function savePlaylist(next: Track[], keepSel: number[] = []) {
   await invoke("set_playlist_tracks", { id: plId(), trackIds: next.map((t) => t.id) });
-  plFull = next;
-  applyFilter(search.value.trim().toLowerCase());
-  if (queueKey === viewKey()) queue = plFull.slice();
+  all = next;
+  if (queueKey === view) queue = all.slice();
   await loadPlaylists();
-  renderList();
+  applyFilter();
+  selected = new Set(keepSel);
+  renderMarks();
 }
 
-async function addFolder() {
-  const dir = await open({ directory: true, multiple: false });
-  if (typeof dir !== "string") return;
+async function scan(cmd: "add_folder" | "rescan_all", args?: Record<string, unknown>) {
   setStatus("スキャン中…");
-  const r = await invoke<ScanResult>("add_folder", { path: dir });
-  await afterScan(r);
-}
-
-async function rescan() {
-  setStatus("再スキャン中…");
-  await afterScan(await invoke<ScanResult>("rescan_all"));
-}
-
-async function afterScan(r: ScanResult) {
+  const r = await invoke<ScanResult>(cmd, args);
   await loadPlaylists(); // 消えた曲はプレイリストからも外れる
   await loadTracks();
   setStatus(`追加 ${r.added} / 更新 ${r.updated} / 削除 ${r.removed}・全 ${tracks.length} 曲`);
 }
 
+async function addFolder() {
+  const dir = await open({ directory: true, multiple: false });
+  if (typeof dir === "string") await scan("add_folder", { path: dir });
+}
+
 // ---- ダイアログ（WKWebView では prompt() が使えないため自前） ----
 type AskOpts = { title: string; input?: string; options?: { value: string; label: string }[]; ok?: string };
 function ask(o: AskOpts): Promise<{ input: string; choice: string } | null> {
-  const dlg = $<HTMLDialogElement>("dlg");
   const inp = $<HTMLInputElement>("dlg-input");
   const sel = $<HTMLSelectElement>("dlg-select");
   $("dlg-title").textContent = o.title;
   $("dlg-ok").textContent = o.ok ?? "OK";
-  inp.hidden = o.input === undefined;
-  inp.value = o.input ?? "";
   sel.hidden = !o.options;
   sel.innerHTML = (o.options ?? []).map((x) => `<option value="${esc(x.value)}">${esc(x.label)}</option>`).join("");
-  // 「新規」を選んだときだけ名前欄を出す
-  const syncNew = () => { if (o.options) inp.hidden = sel.value !== "new"; };
-  sel.onchange = () => { syncNew(); if (!inp.hidden) inp.focus(); };
-  syncNew();
+  inp.value = o.input ?? "";
+  // 選択肢がある場合は「新規」を選んだときだけ名前欄を出す
+  const syncInput = () => (inp.hidden = o.input === undefined || (!!o.options && sel.value !== "new"));
+  sel.onchange = () => { syncInput(); if (!inp.hidden) inp.focus(); };
+  syncInput();
   return new Promise((resolve) => {
-    dlg.onclose = () =>
-      resolve(dlg.returnValue === "ok" ? { input: inp.value.trim(), choice: sel.value } : null);
+    dlg.onclose = () => resolve(dlg.returnValue === "ok" ? { input: inp.value.trim(), choice: sel.value } : null);
     dlg.returnValue = "";
     dlg.showModal();
-    if (!inp.hidden) { inp.focus(); inp.select(); }
+    if (!inp.hidden) inp.select();
     else (sel.hidden ? $("dlg-ok") : sel).focus();
   });
 }
@@ -211,14 +202,14 @@ async function newPlaylist() {
   if (!r) return;
   const id = await invoke<number>("create_playlist", { name: r.input, trackIds: picks.map((t) => t.id) });
   await loadPlaylists();
-  await switchView({ kind: "playlist", id });
+  await switchView(`pl:${id}`);
 }
 
 async function addToPlaylist() {
-  const picks = selectedTracks();
-  if (!picks.length) return setStatus("追加する曲を選択してください（Ctrl/⌘・Shift で複数選択）");
+  const ids = selectedTracks().map((t) => t.id);
+  if (!ids.length) return setStatus("追加する曲を選択してください（Ctrl/⌘・Shift で複数選択）");
   const r = await ask({
-    title: `${picks.length} 曲を追加`,
+    title: `${ids.length} 曲を追加`,
     input: defaultName(),
     options: [
       ...playlists.map((p) => ({ value: String(p.id), label: `${p.name} (${p.count})` })),
@@ -227,183 +218,180 @@ async function addToPlaylist() {
     ok: "追加",
   });
   if (!r) return;
-  const ids = picks.map((t) => t.id);
-  if (r.choice === "new") {
-    await invoke("create_playlist", { name: r.input, trackIds: ids });
-    setStatus(`「${r.input}」を作成して ${ids.length} 曲追加しました`);
-  } else {
-    await invoke("append_to_playlist", { id: Number(r.choice), trackIds: ids });
-    const name = playlists.find((p) => p.id === Number(r.choice))?.name;
-    setStatus(`「${name}」に ${ids.length} 曲追加しました`);
-  }
+  if (r.choice === "new") await invoke("create_playlist", { name: r.input, trackIds: ids });
+  else await invoke("append_to_playlist", { id: Number(r.choice), trackIds: ids });
+  const name = r.choice === "new" ? r.input : playlists.find((p) => p.id === Number(r.choice))?.name;
   await loadPlaylists();
+  setStatus(`「${name}」に ${ids.length} 曲追加しました`);
 }
 
 async function removeSelected() {
   if (!isPl() || !selected.size) return;
   const drop = new Set([...selected].map((i) => idxMap[i]));
-  await savePlaylist(plFull.filter((_, i) => !drop.has(i)));
-  selected.clear();
-  renderSelection();
+  await savePlaylist(all.filter((_, i) => !drop.has(i)));
 }
 
 async function renamePlaylist() {
   const p = playlists.find((x) => x.id === plId());
-  if (!p) return;
-  const r = await ask({ title: "名前を変更", input: p.name, ok: "変更" });
-  if (!r || r.input === p.name) return;
+  const r = p && (await ask({ title: "名前を変更", input: p.name, ok: "変更" }));
+  if (!p || !r || r.input === p.name) return;
   await invoke("rename_playlist", { id: p.id, name: r.input });
   await loadPlaylists();
 }
 
 async function deletePlaylist() {
   const p = playlists.find((x) => x.id === plId());
-  if (!p) return;
-  const r = await ask({ title: `「${p.name}」を削除しますか？（曲ファイルは消えません）`, ok: "削除" });
-  if (!r) return;
+  const r = p && (await ask({ title: `「${p.name}」を削除しますか？（曲ファイルは消えません）`, ok: "削除" }));
+  if (!p || !r) return;
   await invoke("delete_playlist", { id: p.id });
   await loadPlaylists();
-  await switchView({ kind: "library" });
+  await switchView("lib");
 }
 
 // ---- 並べ替え（ドラッグ＆ドロップ） ----
 let dragIdx: number[] = [];
 const clearDropMarks = () =>
   listEl.querySelectorAll(".drop-before,.drop-after").forEach((el) => el.classList.remove("drop-before", "drop-after"));
+const rowOf = (e: Event) => (e.target as HTMLElement).closest("li");
 
 listEl.addEventListener("dragstart", (e) => {
-  const li = (e.target as HTMLElement).closest("li");
+  const li = rowOf(e);
   if (!li || !canReorder()) return e.preventDefault();
   const i = Number(li.dataset.i);
   dragIdx = selected.has(i) ? [...selected].sort((a, b) => a - b) : [i];
   e.dataTransfer!.effectAllowed = "move";
-  e.dataTransfer!.setData("text/plain", ""); // Firefox 系対策
+  e.dataTransfer!.setData("text/plain", "");
 });
 listEl.addEventListener("dragover", (e) => {
   if (!dragIdx.length) return;
   e.preventDefault();
-  const li = (e.target as HTMLElement).closest("li");
   clearDropMarks();
+  const li = rowOf(e);
   if (!li) return;
   const r = li.getBoundingClientRect();
   li.classList.add(e.clientY < r.top + r.height / 2 ? "drop-before" : "drop-after");
 });
-listEl.addEventListener("dragleave", (e) => { if (e.target === listEl) clearDropMarks(); });
 listEl.addEventListener("dragend", () => { dragIdx = []; clearDropMarks(); });
 listEl.addEventListener("drop", (e) => {
   e.preventDefault();
-  const li = (e.target as HTMLElement).closest("li");
+  const li = rowOf(e);
   const after = li?.classList.contains("drop-after");
   clearDropMarks();
   if (!dragIdx.length) return;
-  let to = li ? Number(li.dataset.i) + (after ? 1 : 0) : tracks.length;
-  const moving = dragIdx.map((i) => plFull[i]);
-  const moveSet = new Set(dragIdx);
+  // 並べ替え中は絞り込みなし → tracks と all の添字は同じ
+  const moving = new Set(dragIdx);
+  let to = li ? Number(li.dataset.i) + (after ? 1 : 0) : all.length;
   to -= dragIdx.filter((i) => i < to).length; // 抜いた分だけ挿入位置を詰める
-  const rest = plFull.filter((_, i) => !moveSet.has(i));
-  rest.splice(to, 0, ...moving);
+  const next = all.filter((_, i) => !moving.has(i));
+  next.splice(to, 0, ...dragIdx.map((i) => all[i]));
+  savePlaylist(next, dragIdx.map((_, k) => to + k)).catch(fail);
   dragIdx = [];
-  selected = new Set(moving.map((_, k) => to + k));
-  savePlaylist(rest).catch(fail);
 });
 
 // ---- 再生 ----
-async function playTrack(t: Track) {
+/** 曲をセットする。startAt を渡すと一時停止状態でその位置に合わせる（続き再生用） */
+function load(t: Track, startAt?: number) {
   current = t;
   audio.src = convertFileSrc(t.path);
-  try {
-    await audio.play();
-  } catch (e) {
-    setStatus(`再生できません: ${t.path}`);
-    console.error(e);
+  if (startAt) audio.addEventListener("loadedmetadata", () => (audio.currentTime = startAt), { once: true });
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist ?? "", album: t.album ?? "" });
   }
-  updateMediaSession();
+  if (!startAt) saveResume();
   renderNow();
   listEl.querySelector("li.active")?.scrollIntoView({ block: "nearest" });
+}
+
+function playTrack(t: Track) {
+  load(t);
+  audio.play().catch((e) => { setStatus(`再生できません: ${t.path}`); console.error(e); });
 }
 
 /** 表示中のリストをキューにして i 番目から再生 */
 function playFromList(i: number) {
   queue = tracks.slice();
-  queueKey = viewKey();
+  queueKey = view;
   playTrack(queue[i]);
 }
 
 function step(dir: 1 | -1) {
   if (!queue.length) return;
   const cur = current ? queue.findIndex((t) => t.id === current!.id) : -1;
-  if (shuffle && queue.length > 1) {
-    let n: number;
-    do n = Math.floor(Math.random() * queue.length); while (n === cur);
-    return playTrack(queue[n]);
-  }
   let n = cur + dir;
-  if (n >= queue.length) { if (repeat === "all") n = 0; else return stop(); }
-  if (n < 0) n = repeat === "all" ? queue.length - 1 : 0;
+  if (shuffle && queue.length > 1) {
+    do n = Math.floor(Math.random() * queue.length); while (n === cur);
+  } else if (n >= queue.length) {
+    if (repeat !== "all") return stop();
+    n = 0;
+  } else if (n < 0) {
+    n = repeat === "all" ? queue.length - 1 : 0;
+  }
   playTrack(queue[n]);
 }
 
 function stop() {
   audio.pause();
   audio.currentTime = 0;
+  saveResume();
   renderNow();
 }
 
 function togglePlay() {
-  if (!current) {
-    if (tracks.length) playFromList(selected.size ? Math.min(...selected) : 0);
-    return;
-  }
-  audio.paused ? audio.play() : audio.pause();
+  if (current) audio.paused ? audio.play() : audio.pause();
+  else if (tracks.length) playFromList(selected.size ? Math.min(...selected) : 0);
 }
 
 function prev() {
-  // 3秒以上再生していたら曲頭へ
-  if (audio.currentTime > 3) audio.currentTime = 0;
+  if (audio.currentTime > 3) audio.currentTime = 0; // 3秒以上再生していたら曲頭へ
   else step(-1);
 }
 
-// ---- OS のメディアキー ----
-function updateMediaSession() {
-  if (!("mediaSession" in navigator) || !current) return;
-  navigator.mediaSession.metadata = new MediaMetadata({
-    title: current.title,
-    artist: current.artist ?? "",
-    album: current.album ?? "",
-  });
+const setVolume = (v: number) => {
+  volume.value = String(Math.max(0, Math.min(100, v)));
+  audio.volume = Number(volume.value) / 100;
+  store.set("volume", volume.value);
+};
+
+// ---- 続き再生：曲・位置・キューの元リストを保存し、起動時に一時停止状態で復元 ----
+function saveResume() {
+  if (current) store.set("resume", JSON.stringify({ id: current.id, pos: audio.currentTime || 0, key: queueKey }));
 }
-if ("mediaSession" in navigator) {
-  const ms = navigator.mediaSession;
-  ms.setActionHandler("play", () => audio.play());
-  ms.setActionHandler("pause", () => audio.pause());
-  ms.setActionHandler("previoustrack", prev);
-  ms.setActionHandler("nexttrack", () => step(1));
+
+async function restoreResume() {
+  let r: { id: number; pos: number; key: string };
+  try { r = JSON.parse(store.get("resume") ?? ""); } catch { return; }
+  const list: Track[] = await fetchList(r.key).catch(() => []); // プレイリスト削除済みなら空
+  const t = list.find((x) => x.id === r.id);
+  if (!t) return;
+  queue = list;
+  queueKey = r.key;
+  load(t, r.pos);
+  $("time").textContent = fmt(r.pos);
 }
 
 // ---- イベント ----
+let lastSaved = 0;
 audio.addEventListener("timeupdate", () => {
   $("time").textContent = fmt(audio.currentTime);
   if (!seeking && audio.duration) seek.value = String((audio.currentTime / audio.duration) * 1000);
+  if (Math.abs(audio.currentTime - lastSaved) >= 5) { lastSaved = audio.currentTime; saveResume(); }
 });
 audio.addEventListener("play", renderNow);
-audio.addEventListener("pause", renderNow);
+audio.addEventListener("pause", () => { saveResume(); renderNow(); });
 audio.addEventListener("ended", () => {
   if (current) invoke("mark_played", { id: current.id }).catch(console.error);
   if (repeat === "one") { audio.currentTime = 0; audio.play(); }
   else step(1);
 });
 audio.addEventListener("error", () => current && setStatus(`読み込みエラー: ${current.path}`));
+window.addEventListener("beforeunload", saveResume);
 
 seek.addEventListener("input", () => (seeking = true));
 seek.addEventListener("change", () => {
   if (audio.duration) audio.currentTime = (Number(seek.value) / 1000) * audio.duration;
   seeking = false;
 });
-
-volume.addEventListener("input", () => {
-  audio.volume = Number(volume.value) / 100;
-  store.set("volume", volume.value);
-});
+volume.addEventListener("input", () => setVolume(Number(volume.value)));
 
 const on = (id: string, fn: () => unknown) =>
   $(id).addEventListener("click", () => Promise.resolve(fn()).catch(fail));
@@ -417,33 +405,24 @@ on("repeat", () => {
   renderNow();
 });
 on("add", addFolder);
-on("rescan", rescan);
+on("rescan", () => scan("rescan_all"));
 on("pl-new", newPlaylist);
 on("pl-add", addToPlaylist);
 on("pl-remove", removeSelected);
 on("pl-rename", renamePlaylist);
 on("pl-delete", deletePlaylist);
 
-source.addEventListener("change", () => {
-  const v = source.value;
-  switchView(v === "lib" ? { kind: "library" } : { kind: "playlist", id: Number(v.slice(3)) }).catch(fail);
-});
+source.addEventListener("change", () => switchView(source.value).catch(fail));
 
 let searchTimer: number | undefined;
 search.addEventListener("input", () => {
   clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(() => {
-    if (isPl()) {
-      applyFilter(search.value.trim().toLowerCase());
-      selected.clear();
-      renderList();
-    } else loadTracks().catch(fail);
-  }, 150);
+  searchTimer = window.setTimeout(applyFilter, 150);
 });
 
 // 選択：クリック / Ctrl・⌘で追加 / Shiftで範囲
 listEl.addEventListener("click", (e) => {
-  const li = (e.target as HTMLElement).closest("li");
+  const li = rowOf(e);
   if (!li) return;
   const i = Number(li.dataset.i);
   if (e.shiftKey && anchor >= 0) {
@@ -456,36 +435,42 @@ listEl.addEventListener("click", (e) => {
     selected = new Set([i]);
     anchor = i;
   }
-  renderSelection();
+  renderMarks();
 });
 listEl.addEventListener("dblclick", (e) => {
-  const li = (e.target as HTMLElement).closest("li");
+  const li = rowOf(e);
   if (li) playFromList(Number(li.dataset.i));
 });
 
 document.addEventListener("keydown", (e) => {
-  if ($<HTMLDialogElement>("dlg").open) return;
-  if (e.target instanceof HTMLInputElement && e.target.type !== "range") return;
-  const mod = e.ctrlKey || e.metaKey;
+  if (dlg.open || (e.target instanceof HTMLInputElement && e.target.type !== "range")) return;
+  const key = e.key.toLowerCase();
   if (e.code === "Space") { e.preventDefault(); togglePlay(); }
-  else if (e.key === "Enter" && selected.size) playFromList(Math.min(...selected));
-  else if ((e.key === "Delete" || e.key === "Backspace") && isPl()) { e.preventDefault(); removeSelected().catch(fail); }
-  else if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); selected = new Set(tracks.map((_, i) => i)); renderSelection(); }
-  else if (e.key === "ArrowRight") step(1);
-  else if (e.key === "ArrowLeft") prev();
-  else if (e.key === "ArrowUp") { volume.value = String(Math.min(100, +volume.value + 5)); volume.dispatchEvent(new Event("input")); }
-  else if (e.key === "ArrowDown") { volume.value = String(Math.max(0, +volume.value - 5)); volume.dispatchEvent(new Event("input")); }
+  else if (key === "enter" && selected.size) playFromList(Math.min(...selected));
+  else if ((key === "delete" || key === "backspace") && isPl()) { e.preventDefault(); removeSelected().catch(fail); }
+  else if ((e.ctrlKey || e.metaKey) && key === "a") { e.preventDefault(); selected = new Set(tracks.keys()); renderMarks(); }
+  else if (key === "arrowright") step(1);
+  else if (key === "arrowleft") prev();
+  else if (key === "arrowup") setVolume(+volume.value + 5);
+  else if (key === "arrowdown") setVolume(+volume.value - 5);
 });
 
+if ("mediaSession" in navigator) {
+  const ms = navigator.mediaSession;
+  ms.setActionHandler("play", () => audio.play());
+  ms.setActionHandler("pause", () => audio.pause());
+  ms.setActionHandler("previoustrack", prev);
+  ms.setActionHandler("nexttrack", () => step(1));
+}
+
 // ---- 起動 ----
-volume.value = store.get("volume") ?? "80";
-audio.volume = Number(volume.value) / 100;
+setVolume(Number(store.get("volume") ?? 80));
 shuffle = store.get("shuffle") === "true";
 repeat = (store.get("repeat") as Repeat) ?? "off";
-const saved = store.get("view");
-if (saved?.startsWith("pl:")) view = { kind: "playlist", id: Number(saved.slice(3)) };
+view = store.get("view") ?? "lib";
 (async () => {
   await loadPlaylists(); // 消えたプレイリストならライブラリに戻る
   await loadTracks();
+  await restoreResume();
   renderNow();
 })().catch(fail);
