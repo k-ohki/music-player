@@ -81,6 +81,16 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             PRIMARY KEY (playlist_id, position)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_pt_track ON playlist_tracks(track_id);
+        -- ジャケット：画像はアプリのデータフォルダに置き、アルバムのフォルダとの対応だけを持つ
+        CREATE TABLE IF NOT EXISTS covers (
+            dir  TEXT PRIMARY KEY,
+            file TEXT NOT NULL
+        );
+        -- 小さな設定値・直前の変更の取り消し情報など
+        CREATE TABLE IF NOT EXISTS kv (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
         "#,
     )?;
     // v0.1 の DB には音声情報の列がない → 追加して次回スキャンで全曲を読み直す
@@ -336,5 +346,52 @@ pub fn mark_played(conn: &Connection, id: i64) -> rusqlite::Result<()> {
         "UPDATE tracks SET play_count = play_count + 1, last_played = ?2 WHERE id = ?1",
         params![id, now()],
     )?;
+    Ok(())
+}
+
+// ---------------- ジャケット・設定値・名前変更の反映 ----------------
+
+pub fn list_covers(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut st = conn.prepare("SELECT dir, file FROM covers")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// 登録して、置き換えられた古い画像ファイル名を返す
+pub fn set_cover(conn: &Connection, dir: &str, file: Option<&str>) -> rusqlite::Result<Option<String>> {
+    let old: Option<String> =
+        conn.query_row("SELECT file FROM covers WHERE dir = ?1", [dir], |r| r.get(0)).optional()?;
+    match file {
+        Some(f) => conn.execute("INSERT OR REPLACE INTO covers(dir, file) VALUES (?1, ?2)", params![dir, f])?,
+        None => conn.execute("DELETE FROM covers WHERE dir = ?1", [dir])?,
+    };
+    Ok(old)
+}
+
+pub fn kv_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0)).optional()
+}
+
+pub fn kv_set(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
+    match value {
+        Some(v) => conn.execute("INSERT OR REPLACE INTO kv(key, value) VALUES (?1, ?2)", params![key, v])?,
+        None => conn.execute("DELETE FROM kv WHERE key = ?1", [key])?,
+    };
+    Ok(())
+}
+
+/// ファイル・フォルダの名前変更を DB の各パスに反映（配下のパスも含む）。
+/// 再生回数・プレイリスト・ジャケットの対応はそのまま引き継がれる。
+pub fn rename_paths(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
+    let sep = std::path::MAIN_SEPARATOR.to_string();
+    for (table, col) in [("tracks", "path"), ("folders", "path"), ("covers", "dir")] {
+        conn.execute(
+            &format!(
+                "UPDATE {table} SET {col} = ?2 || substr({col}, length(?1) + 1)
+                 WHERE {col} = ?1 OR substr({col}, 1, length(?1) + 1) = ?1 || ?3"
+            ),
+            params![from, to, sep],
+        )?;
+    }
     Ok(())
 }

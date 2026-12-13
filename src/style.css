@@ -41,6 +41,7 @@ body:not([data-theme="light"]) { color-scheme: dark; }
   padding: 3px 8px;
   font-family: ui-monospace, "SF Mono", Consolas, monospace;
 }
+.lcd-cover { width: calc(var(--time) * 1.6); height: calc(var(--time) * 1.6); object-fit: cover; border-radius: 2px; }
 .time { font-size: var(--time); letter-spacing: 1px; cursor: pointer; text-shadow: 0 0 6px color-mix(in srgb, var(--lcd) 40%, transparent); }
 .info { flex: 1; min-width: 0; }
 .marquee { overflow: hidden; white-space: nowrap; }
@@ -87,6 +88,8 @@ body.in-playlist #source { color: var(--accent); }
 .list li.active { color: var(--lcd); background: var(--act-bg); }
 [data-theme="light"] .list li.active { color: #11793a; }
 .list li.sel.active { background: color-mix(in srgb, var(--sel) 60%, var(--act-bg)); }
+.list .cv { width: calc(var(--row) - 3px); height: calc(var(--row) - 3px); object-fit: cover; border-radius: 2px; flex: none; }
+.list .cv.none { background: var(--edge); }
 .list .n { color: var(--muted); min-width: 2.6em; text-align: right; }
 .list .t { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .list .a { color: var(--muted); max-width: 35%; overflow: hidden; text-overflow: ellipsis; }
@@ -98,7 +101,7 @@ body.in-playlist #source { color: var(--accent); }
 
 /* 表示項目のオン・オフ */
 body:not(.col-num) .list .n, body:not(.col-album) .list .a, body:not(.col-time) .list .d { display: none; }
-body:not(.in-playlist) .pl-only, body.in-playlist .lib-only { display: none; }
+body:not(.in-playlist) .pl-only, body.in-playlist .not-pl { display: none; }
 
 /* ---- ダイアログ ---- */
 dialog {
@@ -114,3 +117,32 @@ dialog label { display: block; margin-bottom: 8px; }
 dialog fieldset { border: 1px solid var(--edge); border-radius: 4px; margin: 0 0 8px; }
 dialog fieldset label { display: inline-block; margin-right: 10px; }
 .dlg-buttons { display: flex; flex-direction: row-reverse; gap: 6px; }
+
+/* ---- アルバム編集 ---- */
+dialog.wide { width: min(640px, 96vw); max-height: 94vh; display: none; flex-direction: column; gap: 8px; }
+dialog.wide[open] { display: flex; }
+.al-head { display: flex; gap: 10px; }
+.al-cover {
+  width: 140px; height: 140px; flex: none; position: relative;
+  border: 1px dashed var(--muted); border-radius: 4px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 0.9em;
+}
+.al-cover img, .al-cover canvas { width: 100%; height: 100%; object-fit: cover; }
+.al-cover canvas { cursor: grab; touch-action: none; }
+.al-fields { flex: 1; min-width: 0; }
+.al-fields label, .al-row label { display: block; margin-bottom: 4px; color: var(--muted); }
+.al-fields input { display: block; width: 100%; margin: 1px 0 0; color: var(--text); }
+.al-row { display: flex; gap: 6px; align-items: center; }
+.al-row label { flex: 1; }
+.al-row input[type="range"] { width: 110px; }
+.al-cover-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.al-table { overflow: auto; min-height: 80px; border: 1px solid var(--edge); border-radius: 3px; }
+.al-table table { width: 100%; border-collapse: collapse; }
+.al-table th { position: sticky; top: 0; background: var(--panel); text-align: left; font-weight: normal; color: var(--muted); padding: 2px 4px; }
+.al-table td { padding: 1px 2px; }
+.al-table input { width: 100%; height: calc(var(--btn) - 2px); margin: 0; padding: 0 4px; border-color: transparent; background: transparent; }
+.al-table input:focus { border-color: var(--edge); background: var(--bg); }
+.al-table .no { width: 3.2em; text-align: right; }
+.al-table td:first-child { width: 3.6em; }
+.dlg-buttons .left { margin-right: auto; }
+.dlg-buttons .msg { color: var(--accent); align-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -9,6 +9,7 @@
   <body data-density="compact" data-theme="classic">
     <main class="deck">
       <section class="lcd">
+        <img id="lcd-cover" class="lcd-cover" alt="" hidden />
         <span id="time" class="time" title="クリックで残り時間表示を切り替え">00:00</span>
         <div class="info">
           <div class="marquee"><span id="now">— no track —</span></div>
@@ -34,7 +35,8 @@
       <section class="bar">
         <select id="source" title="表示するリスト"></select>
         <button id="pl-new" title="新規プレイリスト（選択中の曲を入れて作成）">新規</button>
-        <button id="pl-add" class="lib-only" title="選択した曲をプレイリストに追加">→♫</button>
+        <button id="alb-edit" class="not-pl" title="選択したアルバムを編集（ジャケット・タグ・ファイル名）">✎♫</button>
+        <button id="pl-add" class="not-pl" title="選択した曲をプレイリストに追加">→♫</button>
         <button id="pl-remove" class="pl-only" title="選択した曲をプレイリストから外す (Delete)">−</button>
         <button id="pl-rename" class="pl-only" title="名前を変更">✎</button>
         <button id="pl-delete" class="pl-only" title="プレイリストを削除">🗑</button>
@@ -42,8 +44,8 @@
 
       <section class="bar">
         <input id="search" type="search" placeholder="検索（曲名・アーティスト・アルバム）" />
-        <button id="add" class="lib-only" title="フォルダを追加">＋</button>
-        <button id="rescan" class="lib-only" title="再スキャン">⟳</button>
+        <button id="add" class="not-pl" title="フォルダを追加">＋</button>
+        <button id="rescan" class="not-pl" title="再スキャン">⟳</button>
       </section>
 
       <ol id="list" class="list"></ol>
@@ -89,6 +91,54 @@
         </fieldset>
         <div class="dlg-buttons"><button value="ok" class="primary">閉じる</button></div>
       </form>
+    </dialog>
+
+    <dialog id="album" class="wide">
+      <div class="al-head">
+        <div id="al-cover-box" class="al-cover" title="画像を貼り付け（⌘/Ctrl+V）・ドロップ">
+          <img id="al-cover" alt="" hidden />
+          <span id="al-cover-hint">画像を貼り付け<br />（⌘/Ctrl+V）<br />またはドロップ</span>
+        </div>
+        <div id="al-crop-box" class="al-cover" hidden>
+          <canvas id="al-crop" width="300" height="300" title="ドラッグで位置を調整"></canvas>
+        </div>
+        <div class="al-fields">
+          <label>フォルダ名<input id="al-folder" type="text" /></label>
+          <label>アルバム<input id="al-album" type="text" /></label>
+          <label>アルバムアーティスト<input id="al-album_artist" type="text" /></label>
+          <label>アーティスト<input id="al-artist" type="text" /></label>
+          <div class="al-row">
+            <label>年<input id="al-year" type="text" inputmode="numeric" /></label>
+            <label>ジャンル<input id="al-genre" type="text" /></label>
+          </div>
+        </div>
+      </div>
+      <div class="al-cover-tools">
+        <span id="al-crop-tools" class="al-row">
+          <input id="al-zoom" type="range" min="1" max="4" step="0.01" value="1" title="拡大" />
+          <button id="al-crop-ok" class="primary">切り抜いて保存</button>
+          <button id="al-crop-cancel">やめる</button>
+        </span>
+        <button id="al-cover-file">画像ファイル…</button>
+        <button id="al-cover-del">ジャケット削除</button>
+        <input id="al-file" type="file" accept="image/*" hidden />
+      </div>
+      <div class="al-table">
+        <table>
+          <thead><tr><th>#</th><th>曲名</th><th>ファイル名（.mp3）</th></tr></thead>
+          <tbody id="al-tracks"></tbody>
+        </table>
+      </div>
+      <div class="al-row">
+        <button id="al-renumber">番号を振り直す</button>
+        <button id="al-names">ファイル名を「番号 - 曲名」に</button>
+      </div>
+      <div class="dlg-buttons">
+        <button id="al-apply" class="primary">適用</button>
+        <button id="al-cancel">閉じる</button>
+        <button id="al-undo" class="left">直前の変更を戻す</button>
+        <span id="al-msg" class="msg"></span>
+      </div>
     </dialog>
 
     <audio id="audio" preload="auto"></audio>
