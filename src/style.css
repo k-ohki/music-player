@@ -144,5 +144,27 @@ dialog.wide[open] { display: flex; }
 .al-table input:focus { border-color: var(--edge); background: var(--bg); }
 .al-table .no { width: 3.2em; text-align: right; }
 .al-table td:first-child { width: 3.6em; }
+.dlg-buttons button { white-space: nowrap; }
 .dlg-buttons .left { margin-right: auto; }
-.dlg-buttons .msg { color: var(--accent); align-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-buttons .msg { flex: 1; min-width: 0; color: var(--accent); align-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- AI 整理 ---- */
+.muted { color: var(--muted); }
+.path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#org select, #org-name { flex: 1; min-width: 0; }
+#org textarea, #settings input[type="password"], #settings input[type="number"] {
+  font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--edge); border-radius: 3px;
+  padding: 4px 6px; user-select: text;
+}
+#org textarea { width: 100%; resize: vertical; }
+#settings input[type="password"] { flex: 1; height: var(--btn); }
+#settings input[type="number"] { width: 5em; height: var(--btn); }
+.mono { font-family: ui-monospace, "SF Mono", Consolas, monospace !important; font-size: 0.92em !important; }
+.org-table { flex: 1; min-height: 120px; }
+.org-table td { vertical-align: top; padding: 3px 4px; border-bottom: 1px solid var(--edge); }
+.org-table td:first-child { width: 1.6em; }
+.org-table td:nth-child(2) { width: 3em; white-space: nowrap; color: var(--muted); }
+.org-table tr.err { opacity: 0.6; }
+.org-table tr.ai td:nth-child(2) { color: var(--accent); font-weight: 600; }
+.org-table b { color: var(--lcd); font-weight: normal; }
+[data-theme="light"] .org-table b { color: #11793a; }

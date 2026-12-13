@@ -46,6 +46,7 @@
         <input id="search" type="search" placeholder="検索（曲名・アーティスト・アルバム）" />
         <button id="add" class="not-pl" title="フォルダを追加">＋</button>
         <button id="rescan" class="not-pl" title="再スキャン">⟳</button>
+        <button id="org-btn" title="AI 整理（タグ・ファイル名・フォルダ名）">整理</button>
       </section>
 
       <ol id="list" class="list"></ol>
@@ -89,8 +90,40 @@
           <label><input type="checkbox" name="colAlbum" /> アルバム</label>
           <label><input type="checkbox" name="colTime" /> 再生時間</label>
         </fieldset>
+        <fieldset>
+          <legend>AI 整理（Claude）</legend>
+          <div class="al-row">
+            <input id="api-key" type="password" placeholder="API キー（OS の安全な場所に保存）" autocomplete="off" />
+            <button id="api-key-save" type="button">保存</button>
+          </div>
+          <small id="api-key-state"></small>
+          <label>1 回の点検で送る最大アルバム数 <input id="ai-limit" type="number" min="1" max="500" /></label>
+        </fieldset>
         <div class="dlg-buttons"><button value="ok" class="primary">閉じる</button></div>
       </form>
+    </dialog>
+
+    <dialog id="org" class="wide">
+      <p>AI 整理</p>
+      <div class="al-row"><span class="muted">ルート</span><span id="org-root" class="path"></span><button id="org-pick">選択…</button></div>
+      <div class="al-row">
+        <span class="muted">ルール</span><select id="org-rules"></select><button id="org-delete">削除</button>
+      </div>
+      <textarea id="org-text" rows="3" placeholder="例：ファイル名は「01 - 曲名」。アーティストは親フォルダ名、アルバムはフォルダ名から先頭の年を除いたもの。年はフォルダ名の先頭の4桁。全角英数は半角に"></textarea>
+      <div class="al-row"><button id="org-compile" class="primary">AI でルールに変換</button><span id="org-usage" class="muted"></span></div>
+      <textarea id="org-json" rows="7" class="mono" placeholder="機械的なルール（JSON）。直接編集もできます"></textarea>
+      <div class="al-row">
+        <input id="org-name" type="text" placeholder="ルール名" /><button id="org-save">保存</button>
+        <button id="org-preview" class="primary">プレビュー</button><button id="org-review" disabled>AI で点検</button>
+      </div>
+      <small id="org-summary" class="muted"></small>
+      <div class="al-table org-table"><table><tbody id="org-list"></tbody></table></div>
+      <div class="dlg-buttons">
+        <button id="org-run" class="primary">チェックした変更を実行</button>
+        <button id="org-close">閉じる</button>
+        <button id="org-undo" class="left">直前の変更を戻す</button>
+        <span id="org-msg" class="msg"></span>
+      </div>
     </dialog>
 
     <dialog id="album" class="wide">
