@@ -2,9 +2,11 @@
 
 ローカルのMP3を再生する軽量なプレイヤーです（Tauri v2 / Windows・macOS 対応）。
 
-| ライブラリ | プレイリスト | プレイリストに追加 |
+| ライブラリ（高密度・既定） | プレイリスト | プレイリストに追加 |
 |:-:|:-:|:-:|
-| <img src="docs/screenshots/library.png" width="260" alt="ライブラリ表示（続き再生で一時停止中の曲を復元）"> | <img src="docs/screenshots/playlist.png" width="260" alt="プレイリスト表示（複数選択中、シャッフル・リピートON）"> | <img src="docs/screenshots/add-to-playlist.png" width="260" alt="選択した曲をプレイリストに追加するダイアログ"> |
+| <img src="docs/screenshots/library.png" width="250" alt="高密度表示のライブラリ。上部にビットレート・サンプリング周波数を表示"> | <img src="docs/screenshots/playlist.png" width="250" alt="プレイリスト表示（複数選択中、シャッフル・リピートON）"> | <img src="docs/screenshots/add-to-playlist.png" width="250" alt="選択した曲をプレイリストに追加するダイアログ"> |
+
+<img src="docs/screenshots/library-amber.png" width="340" alt="配色アンバー、アルバム列を表示した例">
 
 <sub>※ 曲名・アーティスト名はすべて架空のサンプルです。</sub>
 
@@ -14,6 +16,7 @@
 - 差分スキャン：更新日時が変わったファイルだけタグを読み直します。消えたファイルは自動でDBから削除します
 - プレイリスト：SQLite に保存（作成・名前変更・削除・曲の追加・ドラッグでの並べ替え）。ファイルが消えた曲は再スキャン時にプレイリストからも外れます
 - 続き再生：最後に聴いていた曲・位置・再生リストを覚えていて、起動時にそこから再開できます（一時停止状態で復元）
+- 表示：高密度（既定）／標準／ゆったりの3段階、配色4種、一覧の列（番号・アルバム・再生時間）を ⚙ から切り替え。時間表示はクリックで残り時間に切り替え
 - 機能：検索、シャッフル、リピート（全曲/1曲）、シーク、音量、OS のメディアキー、キーボード操作（Space / ← → / ↑ ↓）
 
 ## 事前準備（初回のみ）

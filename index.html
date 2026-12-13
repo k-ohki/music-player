@@ -6,27 +6,32 @@
     <title>Music Player</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
-  <body>
+  <body data-density="compact" data-theme="classic">
     <main class="deck">
       <section class="lcd">
-        <div class="lcd-row">
-          <span id="time" class="time">00:00</span>
-          <span id="state" class="state">STOP</span>
+        <span id="time" class="time" title="クリックで残り時間表示を切り替え">00:00</span>
+        <div class="info">
+          <div class="marquee"><span id="now">— no track —</span></div>
+          <div class="meta">
+            <span id="kbps">—</span><span id="khz">—</span><span id="ch">—</span>
+            <span id="state" class="state">STOP</span>
+          </div>
         </div>
-        <div class="marquee"><span id="now">— no track —</span></div>
-        <input id="seek" class="seek" type="range" min="0" max="1000" value="0" />
       </section>
+      <input id="seek" class="seek" type="range" min="0" max="1000" value="0" />
 
-      <section class="controls">
+      <section class="bar">
         <button id="prev" title="前へ (←)">⏮</button>
         <button id="play" class="primary" title="再生/一時停止 (Space)">▶</button>
+        <button id="stop" title="停止">⏹</button>
         <button id="next" title="次へ (→)">⏭</button>
         <button id="shuffle" class="toggle" title="シャッフル">⤨</button>
         <button id="repeat" class="toggle" title="リピート">↻</button>
-        <input id="volume" class="volume" type="range" min="0" max="100" value="80" title="音量" />
+        <input id="volume" class="volume" type="range" min="0" max="100" value="80" title="音量 (↑↓)" />
+        <button id="settings-btn" title="表示設定">⚙</button>
       </section>
 
-      <section class="toolbar">
+      <section class="bar">
         <select id="source" title="表示するリスト"></select>
         <button id="pl-new" title="新規プレイリスト（選択中の曲を入れて作成）">新規</button>
         <button id="pl-add" class="lib-only" title="選択した曲をプレイリストに追加">→♫</button>
@@ -35,14 +40,14 @@
         <button id="pl-delete" class="pl-only" title="プレイリストを削除">🗑</button>
       </section>
 
-      <section class="toolbar">
-        <input id="search" type="search" placeholder="曲名・アーティスト・アルバム" />
+      <section class="bar">
+        <input id="search" type="search" placeholder="検索（曲名・アーティスト・アルバム）" />
         <button id="add" class="lib-only" title="フォルダを追加">＋</button>
         <button id="rescan" class="lib-only" title="再スキャン">⟳</button>
       </section>
 
       <ol id="list" class="list"></ol>
-      <footer id="status" class="status"></footer>
+      <footer class="status"><span id="status"></span><span id="sel"></span></footer>
     </main>
 
     <dialog id="dlg">
@@ -57,6 +62,35 @@
         </div>
       </form>
     </dialog>
+
+    <dialog id="settings">
+      <form method="dialog" id="settings-form">
+        <p>表示設定</p>
+        <label>密度
+          <select name="density">
+            <option value="compact">高密度</option>
+            <option value="normal">標準</option>
+            <option value="relaxed">ゆったり</option>
+          </select>
+        </label>
+        <label>配色
+          <select name="theme">
+            <option value="classic">クラシック（緑）</option>
+            <option value="amber">アンバー</option>
+            <option value="ice">アイス（青）</option>
+            <option value="light">ライト</option>
+          </select>
+        </label>
+        <fieldset>
+          <legend>一覧に表示</legend>
+          <label><input type="checkbox" name="colNum" /> 番号</label>
+          <label><input type="checkbox" name="colAlbum" /> アルバム</label>
+          <label><input type="checkbox" name="colTime" /> 再生時間</label>
+        </fieldset>
+        <div class="dlg-buttons"><button value="ok" class="primary">閉じる</button></div>
+      </form>
+    </dialog>
+
     <audio id="audio" preload="auto"></audio>
     <script type="module" src="/src/main.ts"></script>
   </body>
