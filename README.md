@@ -2,6 +2,12 @@
 
 ローカルのMP3を再生する軽量なプレイヤーです（Tauri v2 / Windows・macOS 対応）。
 
+| ライブラリ | プレイリスト | プレイリストに追加 |
+|:-:|:-:|:-:|
+| <img src="docs/screenshots/library.png" width="260" alt="ライブラリ表示（続き再生で一時停止中の曲を復元）"> | <img src="docs/screenshots/playlist.png" width="260" alt="プレイリスト表示（複数選択中、シャッフル・リピートON）"> | <img src="docs/screenshots/add-to-playlist.png" width="260" alt="選択した曲をプレイリストに追加するダイアログ"> |
+
+<sub>※ 曲名・アーティスト名はすべて架空のサンプルです。</sub>
+
 - 再生：WebView の `<audio>` 要素（asset プロトコル経由）を使います。追加の音声ライブラリは使っていません
 - ライブラリ：SQLite（`rusqlite`）に保存します。保存場所はアプリデータフォルダの `library.db` です
 - タグの読み込み：`lofty`（ID3 のタイトル・アーティスト・アルバム・曲番号・再生時間）
