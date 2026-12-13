@@ -22,7 +22,7 @@ pub enum Op {
     Rename { from: String, to: String },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct FileTags {
     pub path: String,
     pub tags: BTreeMap<String, String>,
@@ -107,47 +107,56 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 /// 実行前の検証。名前変更は順に仮想的に当てはめて、重複や存在しない対象を見つける。
-pub fn validate(ops: &[Op]) -> Vec<String> {
-    let mut errs = vec![];
+/// 結果は操作ごとのエラー（問題なければ None）。エラーの操作は当てはめずに先へ進む。
+pub fn check_ops(ops: &[Op]) -> Vec<Option<String>> {
     let mut gone: HashSet<PathBuf> = HashSet::new();
     let mut made: HashSet<PathBuf> = HashSet::new();
     let exists = |p: &Path, gone: &HashSet<PathBuf>, made: &HashSet<PathBuf>| {
         made.contains(p) || (p.exists() && !gone.contains(p))
     };
-    for op in ops {
-        match op {
+    ops.iter()
+        .map(|op| match op {
             Op::Tags { path, set } => {
                 if !exists(Path::new(path), &gone, &made) {
-                    errs.push(format!("ファイルがありません: {path}"));
+                    return Some(format!("ファイルがありません: {path}"));
                 }
-                for (f, v) in set {
+                set.iter().find_map(|(f, v)| {
                     if !FIELDS.contains(&f.as_str()) {
-                        errs.push(format!("未対応の項目: {f}"));
+                        Some(format!("未対応の項目: {f}"))
                     } else if matches!(f.as_str(), "track" | "year") && !v.is_empty() && v.parse::<u32>().is_err() {
-                        errs.push(format!("{f} が数字ではありません: {v}（{path}）"));
+                        Some(format!("{f} が数字ではありません: {v}（{path}）"))
+                    } else {
+                        None
                     }
-                }
+                })
             }
             Op::Rename { from, to } => {
                 let (f, t) = (PathBuf::from(from), PathBuf::from(to));
                 let name = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if let Err(e) = check_name(&name) {
-                    errs.push(e);
+                let e = if let Err(e) = check_name(&name) {
+                    Some(e)
                 } else if f.parent() != t.parent() {
-                    errs.push(format!("別のフォルダへは移動できません: {to}"));
+                    Some(format!("別のフォルダへは移動できません: {to}"))
                 } else if !exists(&f, &gone, &made) {
-                    errs.push(format!("対象がありません: {from}"));
+                    Some(format!("対象がありません: {from}"))
                 } else if from.to_lowercase() != to.to_lowercase() && exists(&t, &gone, &made) {
-                    errs.push(format!("同じ名前がすでにあります: {to}"));
+                    Some(format!("同じ名前がすでにあります: {to}"))
                 } else {
+                    None
+                };
+                if e.is_none() {
                     gone.insert(f.clone());
                     made.remove(&f);
                     made.insert(t);
                 }
+                e
             }
-        }
-    }
-    errs
+        })
+        .collect()
+}
+
+pub fn validate(ops: &[Op]) -> Vec<String> {
+    check_ops(ops).into_iter().flatten().collect()
 }
 
 /// 順に実行し、元に戻すための逆操作（実行順）を返す。途中で失敗したらそこまでの逆操作で巻き戻す。

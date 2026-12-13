@@ -86,6 +86,13 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             dir  TEXT PRIMARY KEY,
             file TEXT NOT NULL
         );
+        -- 整理ルール：自然言語の説明と、変換した機械的なルール（JSON）
+        CREATE TABLE IF NOT EXISTS rules (
+            name    TEXT PRIMARY KEY,
+            prompt  TEXT NOT NULL,
+            json    TEXT NOT NULL,
+            updated INTEGER NOT NULL
+        );
         -- 小さな設定値・直前の変更の取り消し情報など
         CREATE TABLE IF NOT EXISTS kv (
             key   TEXT PRIMARY KEY,
@@ -393,5 +400,31 @@ pub fn rename_paths(conn: &Connection, from: &str, to: &str) -> rusqlite::Result
             params![from, to, sep],
         )?;
     }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct Rule {
+    pub name: String,
+    pub prompt: String,
+    pub json: String,
+}
+
+pub fn list_rules(conn: &Connection) -> rusqlite::Result<Vec<Rule>> {
+    let mut st = conn.prepare("SELECT name, prompt, json FROM rules ORDER BY updated DESC")?;
+    let rows = st.query_map([], |r| Ok(Rule { name: r.get(0)?, prompt: r.get(1)?, json: r.get(2)? }))?;
+    rows.collect()
+}
+
+pub fn save_rule(conn: &Connection, name: &str, prompt: &str, json: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO rules(name, prompt, json, updated) VALUES (?1, ?2, ?3, ?4)",
+        params![name, prompt, json, now()],
+    )?;
+    Ok(())
+}
+
+pub fn delete_rule(conn: &Connection, name: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM rules WHERE name = ?1", [name])?;
     Ok(())
 }

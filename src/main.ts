@@ -1,6 +1,7 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openAlbum, dirOf } from "./album";
+import { openOrganizer } from "./org";
 
 type Track = {
   id: number;
@@ -189,10 +190,20 @@ function openSettings() {
     if (el instanceof HTMLInputElement && el.type === "checkbox") el.checked = v as boolean;
     else el.value = v as string;
   }
+  $<HTMLInputElement>("ai-limit").value = store.get("aiLimit") ?? "30";
+  invoke<boolean>("has_api_key").then((ok) => ($("api-key-state").textContent = ok ? "API キー：設定済み" : "API キー：未設定"));
   $<HTMLDialogElement>("settings").showModal();
 }
+$("api-key-save").addEventListener("click", async () => {
+  const inp = $<HTMLInputElement>("api-key");
+  await invoke("set_api_key", { key: inp.value }).catch(fail);
+  inp.value = "";
+  $("api-key-state").textContent = (await invoke<boolean>("has_api_key")) ? "API キー：設定済み" : "API キー：未設定（削除しました）";
+});
+$("ai-limit").addEventListener("change", (e) => store.set("aiLimit", (e.target as HTMLInputElement).value));
 form.addEventListener("change", (e) => {
   const el = e.target as HTMLInputElement;
+  if (!el.name) return;
   ui = { ...ui, [el.name]: el.type === "checkbox" ? el.checked : el.value };
   applyUi();
 });
@@ -539,6 +550,7 @@ on("add", addFolder);
 on("rescan", () => scan("rescan_all"));
 on("pl-new", newPlaylist);
 on("alb-edit", editAlbum);
+on("org-btn", () => openOrganizer(reloadAll, async (title) => !!(await ask({ title, ok: "実行" }))));
 on("pl-add", addToPlaylist);
 on("pl-remove", removeSelected);
 on("pl-rename", renamePlaylist);

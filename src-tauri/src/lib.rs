@@ -1,5 +1,7 @@
+mod ai;
 mod db;
 mod edit;
+mod organize;
 
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -144,6 +146,175 @@ fn set_cover(app: AppHandle, db: State<'_, Db>, dir: String, data: Option<Vec<u8
     Ok(())
 }
 
+// ---------------- AI 整理 ----------------
+
+#[tauri::command]
+fn set_api_key(key: String) -> CmdResult<()> {
+    ai::set_key(&key)
+}
+
+#[tauri::command]
+fn has_api_key() -> bool {
+    ai::has_key()
+}
+
+#[tauri::command]
+fn list_rules(db: State<'_, Db>) -> CmdResult<Vec<db::Rule>> {
+    db::list_rules(&*lock(&db.0)?).map_err(err)
+}
+
+#[tauri::command]
+fn save_rule(db: State<'_, Db>, name: String, prompt: String, rules: organize::Rules) -> CmdResult<()> {
+    let json = serde_json::to_string_pretty(&rules).map_err(err)?;
+    db::save_rule(&*lock(&db.0)?, clean_name(&name)?, &prompt, &json).map_err(err)
+}
+
+#[tauri::command]
+fn delete_rule(db: State<'_, Db>, name: String) -> CmdResult<()> {
+    db::delete_rule(&*lock(&db.0)?, &name).map_err(err)
+}
+
+async fn scan_root(root: String) -> CmdResult<Vec<organize::Album>> {
+    tauri::async_runtime::spawn_blocking(move || organize::scan_root(&root)).await.map_err(err)?
+}
+
+#[derive(serde::Serialize)]
+struct Compiled {
+    rules: organize::Rules,
+    usage: ai::Usage,
+}
+
+/// 自然言語 → 機械的なルール。サンプルは「気になる点」があるアルバムを優先して最大 3 つ
+#[tauri::command]
+async fn org_compile(root: String, text: String) -> CmdResult<Compiled> {
+    let albums = scan_root(root.clone()).await?;
+    let warns = organize::check(&albums);
+    let mut idx: Vec<usize> = (0..albums.len()).collect();
+    idx.sort_by_key(|&i| std::cmp::Reverse(warns[i].len()));
+    let sample: Vec<organize::Album> = idx.into_iter().take(3).map(|i| albums[i].clone()).collect();
+    let mut usage = ai::Usage::default();
+    let rules = ai::compile_rules(&text, &root, &sample, &mut usage).await?;
+    Ok(Compiled { rules, usage })
+}
+
+#[derive(serde::Serialize)]
+struct PlanItem {
+    op: edit::Op,
+    error: Option<String>,
+    /// タグ変更なら変更前の値（プレビュー表示用）
+    old: Option<std::collections::BTreeMap<String, String>>,
+}
+
+fn plan_items(rules: &organize::Rules, root: &str, albums: &[organize::Album]) -> CmdResult<Vec<PlanItem>> {
+    let ops = organize::plan(rules, root, albums)?;
+    let tags: std::collections::HashMap<&str, &std::collections::BTreeMap<String, String>> =
+        albums.iter().flat_map(|a| a.files.iter().map(|f| (f.path.as_str(), &f.tags))).collect();
+    Ok(edit::check_ops(&ops)
+        .into_iter()
+        .zip(ops)
+        .map(|(error, op)| {
+            let old = match &op {
+                edit::Op::Tags { path, set } => tags
+                    .get(path.as_str())
+                    .map(|t| set.keys().map(|k| (k.clone(), t.get(k).cloned().unwrap_or_default())).collect()),
+                _ => None,
+            };
+            PlanItem { op, error, old }
+        })
+        .collect())
+}
+
+/// ルール適用後の状態で、AI に点検してもらう対象（気になる点があり、未点検のもの）
+struct ReviewTarget {
+    album: organize::Album,
+    warns: Vec<String>,
+    key: String,
+}
+
+fn review_targets(root: &str, albums: &[organize::Album], items: &[PlanItem]) -> Vec<ReviewTarget> {
+    use std::hash::{Hash, Hasher};
+    let ok_ops: Vec<edit::Op> = items.iter().filter(|i| i.error.is_none()).map(|i| i.op.clone()).collect();
+    let after = ai::simulate(albums, &ok_ops);
+    let warns = organize::check(&after);
+    after
+        .into_iter()
+        .zip(warns)
+        .filter(|(_, w)| !w.is_empty())
+        .map(|(album, warns)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (ai::MODEL_REVIEW, ai::compact(0, &album, root, 40)).hash(&mut h);
+            ReviewTarget { album, warns, key: format!("ai:{:016x}", h.finish()) }
+        })
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+struct Preview {
+    items: Vec<PlanItem>,
+    albums: usize,
+    review_albums: usize,
+    review_cached: usize,
+    review_tokens: u64,
+}
+
+#[tauri::command]
+async fn org_preview(db: State<'_, Db>, root: String, rules: organize::Rules) -> CmdResult<Preview> {
+    let albums = scan_root(root.clone()).await?;
+    let items = plan_items(&rules, &root, &albums)?;
+    let targets = review_targets(&root, &albums, &items);
+    let c = lock(&db.0)?;
+    let cached = targets.iter().filter(|t| db::kv_get(&c, &t.key).ok().flatten().is_some()).count();
+    let tokens = targets
+        .iter()
+        .filter(|t| db::kv_get(&c, &t.key).ok().flatten().is_none())
+        .map(|t| ai::estimate_tokens(&ai::compact(0, &t.album, &root, 40)) + 30)
+        .sum::<u64>();
+    Ok(Preview { items, albums: albums.len(), review_albums: targets.len(), review_cached: cached, review_tokens: tokens })
+}
+
+#[derive(serde::Serialize)]
+struct Reviewed {
+    proposals: Vec<ai::Proposal>,
+    usage: ai::Usage,
+    sent: usize,
+}
+
+/// 点検：未点検のものを最大 limit アルバムだけ送り、結果をキャッシュ。点検済みはキャッシュから返す
+#[tauri::command]
+async fn org_review(db: State<'_, Db>, root: String, rules: organize::Rules, limit: usize) -> CmdResult<Reviewed> {
+    let albums = scan_root(root.clone()).await?;
+    let items = plan_items(&rules, &root, &albums)?;
+    let targets = review_targets(&root, &albums, &items);
+    let mut proposals: Vec<ai::Proposal> = vec![];
+    let mut todo = vec![];
+    {
+        let c = lock(&db.0)?;
+        for t in targets {
+            match db::kv_get(&c, &t.key).map_err(err)? {
+                Some(saved) => proposals.extend(serde_json::from_str::<Vec<ai::Proposal>>(&saved).unwrap_or_default()),
+                None if todo.len() < limit => todo.push(t),
+                None => {}
+            }
+        }
+    }
+    let mut usage = ai::Usage::default();
+    let batch: Vec<(organize::Album, Vec<String>)> = todo.iter().map(|t| (t.album.clone(), t.warns.clone())).collect();
+    let found = ai::review(&batch, &root, &mut usage).await?;
+    let c = lock(&db.0)?;
+    for t in &todo {
+        let mine: Vec<&ai::Proposal> = found.iter().filter(|p| p.dir == t.album.dir).collect();
+        db::kv_set(&c, &t.key, Some(&serde_json::to_string(&mine).map_err(err)?)).map_err(err)?;
+    }
+    proposals.extend(found);
+    Ok(Reviewed { proposals, usage, sent: todo.len() })
+}
+
+/// 実行前の最終確認用：操作ごとのエラー
+#[tauri::command]
+fn check_ops(ops: Vec<edit::Op>) -> Vec<Option<String>> {
+    edit::check_ops(&ops)
+}
+
 // ---------------- プレイリスト ----------------
 
 fn clean_name(name: &str) -> CmdResult<&str> {
@@ -230,7 +401,16 @@ pub fn run() {
             apply_changes,
             undo_changes,
             list_covers,
-            set_cover
+            set_cover,
+            set_api_key,
+            has_api_key,
+            list_rules,
+            save_rule,
+            delete_rule,
+            org_compile,
+            org_preview,
+            org_review,
+            check_ops
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
