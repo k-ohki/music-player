@@ -1,4 +1,4 @@
-# TinyDeck
+# Music Player
 
 ローカルのMP3を再生する軽量なプレイヤーです（Tauri v2 / Windows・macOS 対応）。
 
