@@ -1,5 +1,6 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openAlbum, dirOf } from "./album";
 
 type Track = {
   id: number;
@@ -13,6 +14,7 @@ type Track = {
   channels: number;
 };
 type Playlist = { id: number; name: string; count: number };
+type Album = { dir: string; title: string; artist: string; tracks: Track[] };
 type ScanResult = { added: number; updated: number; removed: number };
 type Repeat = "off" | "all" | "one";
 
@@ -26,8 +28,10 @@ const source = $<HTMLSelectElement>("source");
 const dlg = $<HTMLDialogElement>("dlg");
 
 // ---- 状態 ----
-// リストは "lib"（ライブラリ）か "pl:<id>"（プレイリスト）で表す
+// リストは "lib"（ライブラリ）・"albums"（アルバム）・"pl:<id>"（プレイリスト）で表す
 let view = "lib";
+let albums: Album[] = []; // アルバム表示のときの行
+let covers = new Map<string, string>(); // アルバムのフォルダ → ジャケット画像 URL
 let playlists: Playlist[] = [];
 let all: Track[] = []; // 表示中リストの全曲（プレイリストならこの順で保存）
 let tracks: Track[] = []; // 検索で絞った表示分
@@ -43,6 +47,9 @@ let repeat: Repeat = "off";
 let seeking = false;
 
 const isPl = () => view.startsWith("pl:");
+const isAlb = () => view === "albums";
+const rowCount = () => (isAlb() ? albums.length : tracks.length);
+const rowTracks = (i: number) => (isAlb() ? albums[i].tracks : [tracks[i]]);
 const plId = () => Number(view.slice(3));
 
 const store = {
@@ -66,32 +73,65 @@ const canReorder = () => isPl() && !search.value.trim();
 
 function renderSource() {
   source.innerHTML =
-    `<option value="lib">ライブラリ</option>` +
+    `<option value="lib">ライブラリ</option><option value="albums">アルバム</option>` +
     playlists.map((p) => `<option value="pl:${p.id}">♫ ${esc(p.name)} (${p.count})</option>`).join("");
   source.value = view;
   document.body.classList.toggle("in-playlist", isPl());
 }
 
+const coverImg = (dir: string) => {
+  const url = covers.get(dir);
+  return url ? `<img class="cv" src="${url}" loading="lazy" alt="">` : `<span class="cv none"></span>`;
+};
+
 function renderList() {
-  listEl.innerHTML = tracks
-    .map(
-      (t, i) => `<li data-i="${i}" draggable="${canReorder()}"><span class="n">${i + 1}.</span>
+  listEl.innerHTML = isAlb()
+    ? albums
+        .map(
+          (a, i) => `<li data-i="${i}">${coverImg(a.dir)}<span class="n">${i + 1}.</span>
+        <span class="t">${esc(a.artist ? `${a.artist} — ${a.title}` : a.title)}</span>
+        <span class="a">${a.tracks.length} 曲</span><span class="d">${sumTime(a.tracks)}</span></li>`,
+        )
+        .join("")
+    : tracks
+        .map(
+          (t, i) => `<li data-i="${i}" draggable="${canReorder()}"><span class="n">${i + 1}.</span>
         <span class="t">${esc(label(t))}</span><span class="a">${esc(t.album ?? "")}</span>
         <span class="d">${fmt(t.duration_ms / 1000)}</span></li>`,
-    )
-    .join("");
+        )
+        .join("");
   renderMarks();
+}
+
+/** 曲をフォルダ単位でアルバムにまとめる（名前はタグで最も多いもの、なければフォルダ名） */
+function groupAlbums(ts: Track[]): Album[] {
+  const by = new Map<string, Track[]>();
+  for (const t of ts) by.set(dirOf(t.path), [...(by.get(dirOf(t.path)) ?? []), t]);
+  const most = (vals: (string | null)[]) => {
+    const n = new Map<string, number>();
+    for (const v of vals) if (v) n.set(v, (n.get(v) ?? 0) + 1);
+    return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  };
+  return [...by]
+    .map(([dir, list]) => ({
+      dir,
+      tracks: list,
+      title: most(list.map((t) => t.album)) || dir.slice(dirOf(dir).length + 1),
+      artist: new Set(list.map((t) => t.artist)).size > 1 ? "（複数のアーティスト）" : (list[0].artist ?? ""),
+    }))
+    .sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title));
 }
 
 const sumTime = (ts: Track[]) => fmt(ts.reduce((a, t) => a + t.duration_ms, 0) / 1000);
 
 /** 選択・再生中のハイライトと、下部の曲数・合計時間 */
 function renderMarks() {
+  const curDir = current ? dirOf(current.path) : "";
   [...listEl.children].forEach((li, i) => {
     li.classList.toggle("sel", selected.has(i));
-    li.classList.toggle("active", tracks[i]?.id === current?.id);
+    li.classList.toggle("active", isAlb() ? albums[i]?.dir === curDir : tracks[i]?.id === current?.id);
   });
-  setStatus(`${tracks.length} 曲 / ${sumTime(tracks)}`);
+  setStatus(`${isAlb() ? `${albums.length} アルバム・` : ""}${tracks.length} 曲 / ${sumTime(tracks)}`);
   $("sel").textContent = selected.size ? `選択 ${selected.size} 曲 / ${sumTime(selectedTracks())}` : "";
 }
 
@@ -100,6 +140,9 @@ function renderNow() {
   $("kbps").textContent = current?.bitrate ? `${current.bitrate} kbps` : "—";
   $("khz").textContent = current?.sample_rate ? `${(current.sample_rate / 1000).toFixed(1)} kHz` : "—";
   $("ch").textContent = !current?.channels ? "—" : current.channels === 1 ? "mono" : "stereo";
+  const cv = $<HTMLImageElement>("lcd-cover"), url = current && covers.get(dirOf(current.path));
+  cv.hidden = !url;
+  if (url) cv.src = url;
   updateMarquee();
   $("play").textContent = audio.paused ? "▶" : "⏸";
   $("state").textContent = !current ? "STOP" : audio.paused ? "PAUSE" : "PLAY";
@@ -155,10 +198,17 @@ form.addEventListener("change", (e) => {
 });
 
 // ---- データ ----
-const fetchList = (key: string) =>
-  key === "lib"
-    ? invoke<Track[]>("list_tracks")
-    : invoke<Track[]>("playlist_tracks", { id: Number(key.slice(3)) });
+/** "lib" / "albums" はライブラリ全体、"pl:<id>" はプレイリスト、"album:<dir>" はそのアルバムの曲 */
+const fetchList = async (key: string) => {
+  if (key.startsWith("pl:")) return invoke<Track[]>("playlist_tracks", { id: Number(key.slice(3)) });
+  const lib = await invoke<Track[]>("list_tracks");
+  return key.startsWith("album:") ? lib.filter((t) => dirOf(t.path) === key.slice(6)) : lib;
+};
+
+async function loadCovers() {
+  const list = await invoke<[string, string][]>("list_covers");
+  covers = new Map(list.map(([dir, path]) => [dir, convertFileSrc(path)]));
+}
 
 async function loadPlaylists() {
   playlists = await invoke<Playlist[]>("list_playlists");
@@ -176,6 +226,7 @@ function applyFilter() {
       idxMap.push(i);
     }
   });
+  if (isAlb()) albums = groupAlbums(tracks);
   selected.clear();
   anchor = -1;
   renderList();
@@ -183,7 +234,23 @@ function applyFilter() {
 
 async function loadTracks() {
   all = await fetchList(view);
+  if (current) current = all.find((t) => t.id === current!.id) ?? current; // 名前変更後の新しいパスに更新
   applyFilter();
+}
+
+/** アルバム編集の後：ジャケット・プレイリスト・一覧を読み直す */
+async function reloadAll() {
+  await loadCovers();
+  await loadPlaylists();
+  await loadTracks();
+  renderNow();
+}
+
+async function editAlbum() {
+  const i = selected.size ? Math.min(...selected) : -1;
+  const dir = i >= 0 ? (isAlb() ? albums[i].dir : dirOf(tracks[i].path)) : current && dirOf(current.path);
+  if (!dir) return setStatus("編集するアルバム（または曲）を選択してください");
+  await openAlbum(dir, covers.get(dir), reloadAll, async (title) => !!(await ask({ title, ok: "実行" })));
 }
 
 async function switchView(key: string) {
@@ -241,7 +308,7 @@ function ask(o: AskOpts): Promise<{ input: string; choice: string } | null> {
   });
 }
 
-const selectedTracks = () => [...selected].sort((a, b) => a - b).map((i) => tracks[i]);
+const selectedTracks = () => [...selected].sort((a, b) => a - b).flatMap(rowTracks);
 const defaultName = () => {
   const d = new Date();
   return `プレイリスト ${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -364,9 +431,9 @@ function playTrack(t: Track) {
 
 /** 表示中のリストをキューにして i 番目から再生 */
 function playFromList(i: number) {
-  queue = tracks.slice();
-  queueKey = view;
-  playTrack(queue[i]);
+  queue = isAlb() ? albums[i].tracks.slice() : tracks.slice();
+  queueKey = isAlb() ? `album:${albums[i].dir}` : view;
+  playTrack(isAlb() ? queue[0] : queue[i]);
 }
 
 function step(dir: 1 | -1) {
@@ -471,6 +538,7 @@ on("repeat", () => {
 on("add", addFolder);
 on("rescan", () => scan("rescan_all"));
 on("pl-new", newPlaylist);
+on("alb-edit", editAlbum);
 on("pl-add", addToPlaylist);
 on("pl-remove", removeSelected);
 on("pl-rename", renamePlaylist);
@@ -512,7 +580,7 @@ document.addEventListener("keydown", (e) => {
   if (e.code === "Space") { e.preventDefault(); togglePlay(); }
   else if (key === "enter" && selected.size) playFromList(Math.min(...selected));
   else if ((key === "delete" || key === "backspace") && isPl()) { e.preventDefault(); removeSelected().catch(fail); }
-  else if ((e.ctrlKey || e.metaKey) && key === "a") { e.preventDefault(); selected = new Set(tracks.keys()); renderMarks(); }
+  else if ((e.ctrlKey || e.metaKey) && key === "a") { e.preventDefault(); selected = new Set(Array.from({ length: rowCount() }, (_, i) => i)); renderMarks(); }
   else if (key === "arrowright") step(1);
   else if (key === "arrowleft") prev();
   else if (key === "arrowup") setVolume(+volume.value + 5);
@@ -534,6 +602,7 @@ shuffle = store.get("shuffle") === "true";
 repeat = (store.get("repeat") as Repeat) ?? "off";
 view = store.get("view") ?? "lib";
 (async () => {
+  await loadCovers();
   await loadPlaylists(); // 消えたプレイリストならライブラリに戻る
   await loadTracks();
   await restoreResume();

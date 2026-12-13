@@ -1,4 +1,5 @@
 mod db;
+mod edit;
 
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -60,6 +61,87 @@ fn list_tracks(db: State<'_, Db>) -> CmdResult<Vec<db::Track>> {
 #[tauri::command]
 fn mark_played(db: State<'_, Db>, id: i64) -> CmdResult<()> {
     db::mark_played(&*lock(&db.0)?, id).map_err(err)
+}
+
+// ---------------- アルバム編集（タグ・名前の変更と取り消し） ----------------
+
+#[tauri::command]
+async fn read_album(dir: String) -> CmdResult<Vec<edit::FileTags>> {
+    edit::read_dir(std::path::Path::new(&dir))
+}
+
+/// 検証 → 実行 → 取り消し情報を保存 → DB のパスを更新 → 再スキャン
+async fn run_ops(app: &AppHandle, db: &Db, ops: Vec<edit::Op>, keep_undo: bool) -> CmdResult<db::ScanResult> {
+    let errs = edit::validate(&ops);
+    if !errs.is_empty() {
+        return Err(errs.join("\n"));
+    }
+    let undo = tauri::async_runtime::spawn_blocking({
+        let ops = ops.clone();
+        move || edit::apply(&ops)
+    })
+    .await
+    .map_err(err)??;
+    let folders = {
+        let c = lock(&db.0)?;
+        let saved = if keep_undo { Some(serde_json::to_string(&undo).map_err(err)?) } else { None };
+        db::kv_set(&c, "undo", saved.as_deref()).map_err(err)?;
+        for op in &ops {
+            if let edit::Op::Rename { from, to } = op {
+                db::rename_paths(&c, from, to).map_err(err)?;
+                if std::path::Path::new(to).is_dir() {
+                    allow_dir(app, to)?;
+                }
+            }
+        }
+        db::list_folders(&c).map_err(err)?
+    };
+    scan(db, folders).await
+}
+
+#[tauri::command]
+async fn apply_changes(app: AppHandle, db: State<'_, Db>, ops: Vec<edit::Op>) -> CmdResult<db::ScanResult> {
+    run_ops(&app, &db, ops, true).await
+}
+
+#[tauri::command]
+async fn undo_changes(app: AppHandle, db: State<'_, Db>) -> CmdResult<db::ScanResult> {
+    let saved = db::kv_get(&*lock(&db.0)?, "undo").map_err(err)?.ok_or("取り消せる変更はありません")?;
+    let ops: Vec<edit::Op> = serde_json::from_str(&saved).map_err(err)?;
+    run_ops(&app, &db, ops, false).await // 取り消しの取り消しはしない
+}
+
+// ---------------- ジャケット（アプリのデータフォルダに保存。音楽フォルダには書かない） ----------------
+
+fn covers_dir(app: &AppHandle) -> CmdResult<std::path::PathBuf> {
+    Ok(app.path().app_data_dir().map_err(err)?.join("covers"))
+}
+
+#[tauri::command]
+fn list_covers(app: AppHandle, db: State<'_, Db>) -> CmdResult<Vec<(String, String)>> {
+    let base = covers_dir(&app)?;
+    let rows = db::list_covers(&*lock(&db.0)?).map_err(err)?;
+    Ok(rows.into_iter().map(|(d, f)| (d, base.join(f).to_string_lossy().into_owned())).collect())
+}
+
+/// JPEG を保存して登録（古い画像は削除）。data は画面側で 600×600 に切り抜き済み
+#[tauri::command]
+fn set_cover(app: AppHandle, db: State<'_, Db>, dir: String, data: Option<Vec<u8>>) -> CmdResult<()> {
+    use std::hash::{BuildHasher, RandomState};
+    let base = covers_dir(&app)?;
+    std::fs::create_dir_all(&base).map_err(err)?;
+    let file = match &data {
+        Some(bytes) => {
+            let name = format!("{:016x}.jpg", RandomState::new().hash_one(&dir));
+            std::fs::write(base.join(&name), bytes).map_err(err)?;
+            Some(name)
+        }
+        None => None,
+    };
+    if let Some(old) = db::set_cover(&*lock(&db.0)?, &dir, file.as_deref()).map_err(err)? {
+        let _ = std::fs::remove_file(base.join(old));
+    }
+    Ok(())
 }
 
 // ---------------- プレイリスト ----------------
@@ -127,6 +209,9 @@ pub fn run() {
                 let _ = app.asset_protocol_scope().allow_directory(&f.path, true);
             }
             app.manage(Db(Arc::new(Mutex::new(conn))));
+            let covers = dir.join("covers");
+            std::fs::create_dir_all(&covers)?;
+            app.asset_protocol_scope().allow_directory(&covers, false)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -140,7 +225,12 @@ pub fn run() {
             delete_playlist,
             playlist_tracks,
             set_playlist_tracks,
-            append_to_playlist
+            append_to_playlist,
+            read_album,
+            apply_changes,
+            undo_changes,
+            list_covers,
+            set_cover
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
