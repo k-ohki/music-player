@@ -36,6 +36,12 @@ cargo install sccache --locked
 ## CI ビルド
 
 `main` への push と PR ごとに GitHub Actions で macOS（Universal：Apple Silicon/Intel）と Windows（MSI・NSIS インストーラ）をビルドし、成果物を Artifacts に保存します。
+`v` で始まるタグ（例：`v0.2.0`）を push すると、インストーラを [Releases](https://github.com/k-ohki/music-player/releases) に自動で置きます。タグは `src-tauri/tauri.conf.json` の `version` と一致させてください（ずれているとビルドを止めます）。
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
 コード署名はしていないため、macOS では初回起動時に「右クリック → 開く」が必要です。
 
 ## 開発・ビルド
