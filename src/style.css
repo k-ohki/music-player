@@ -168,3 +168,10 @@ dialog.wide[open] { display: flex; }
 .org-table tr.ai td:nth-child(2) { color: var(--accent); font-weight: 600; }
 .org-table b { color: var(--lcd); font-weight: normal; }
 [data-theme="light"] .org-table b { color: #11793a; }
+.al-form { display: flex; flex-direction: column; gap: 6px; min-height: 0; flex: 1; }
+.al-form[hidden] { display: none; }
+#al-json {
+  flex: 1; min-height: 220px; width: 100%; resize: vertical; padding: 6px;
+  color: var(--text); background: var(--bg); border: 1px solid var(--edge); border-radius: 3px; user-select: text;
+}
+.left-auto { margin-left: auto; }

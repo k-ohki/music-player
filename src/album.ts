@@ -20,6 +20,7 @@ const esc = (s: string) =>
 
 let dir = "";
 let files: FileTags[] = [];
+let extra: Record<string, string>[] = []; // JSON で指定された、フォームにない曲ごとの項目（artist など）
 let onDone: () => Promise<void> = async () => {};
 let confirmFn: (msg: string) => Promise<boolean> = async () => true;
 
@@ -35,6 +36,8 @@ export async function openAlbum(
   confirmFn = confirm;
   files = await invoke<FileTags[]>("read_album", { dir });
   files.sort((a, b) => (+a.tags.track || 999) - (+b.tags.track || 999) || a.path.localeCompare(b.path));
+  extra = files.map(() => ({}));
+  showJson(false);
 
   $<HTMLInputElement>("al-folder").value = baseName(dir);
   for (const f of ALBUM_FIELDS) {
@@ -72,6 +75,7 @@ function buildOps(): Op[] {
   rows().forEach((tr, i) => {
     const x = files[i];
     const set: Record<string, string> = { ...common };
+    for (const [f, v] of Object.entries(extra[i])) if (v !== (x.tags[f] ?? "")) set[f] = v; // 曲ごとの指定が優先
     const no = cell(tr, "no").value.trim().replace(/^0+(?=\d)/, "");
     const ti = cell(tr, "ti").value.trim();
     if (no !== (x.tags.track ?? "")) set.track = no;
@@ -101,6 +105,94 @@ async function apply() {
     $("al-msg").textContent = `⚠ ${e}`;
   }
 }
+
+// ---- JSON で編集（VS Code の設定と同じく、フォームと同じ内容を JSON でも読み書きできる） ----
+const jsonBox = $<HTMLTextAreaElement>("al-json");
+const PER_TRACK = ["artist", "album", "album_artist", "year", "genre"] as const;
+
+/** 今のフォームの内容を JSON に。曲によって値が違う項目は、各曲の側に書く */
+function toJson() {
+  const mixed = ALBUM_FIELDS.filter((f) => {
+    const inp = $<HTMLInputElement>(`al-${f}`);
+    return inp.value === "" && inp.placeholder !== "";
+  });
+  const album: Record<string, unknown> = { folder: $<HTMLInputElement>("al-folder").value };
+  for (const f of ALBUM_FIELDS) if (!mixed.includes(f)) album[f] = $<HTMLInputElement>(`al-${f}`).value;
+  album.tracks = rows().map((tr, i) => {
+    const t: Record<string, string | number> = { "#": i + 1, track: cell(tr, "no").value, title: cell(tr, "ti").value, file: cell(tr, "fn").value };
+    for (const f of mixed) t[f] = extra[i][f] ?? files[i].tags[f] ?? "";
+    // アルバム全体の値と違う、曲ごとの指定も書く
+    for (const [f, v] of Object.entries(extra[i])) if (!(f in t) && v !== album[f]) t[f] = v;
+    return t;
+  });
+  return album;
+}
+
+/** JSON をフォームに反映。曲は "#" で対応付け（なければ順番）。曲の追加・削除はできない */
+function fromJson(text: string) {
+  const a = text.indexOf("{"), b = text.lastIndexOf("}"); // AI の返答に説明文やコードブロックが付いていても読む
+  const obj = JSON.parse(a >= 0 && b > a ? text.slice(a, b + 1) : text);
+  const str = (v: unknown) => (v === null || v === undefined ? "" : String(v).trim());
+  const tracks: Record<string, unknown>[] = Array.isArray(obj.tracks) ? obj.tracks : [];
+  if (tracks.length !== files.length) throw new Error(`曲の数が合いません（JSON ${tracks.length} 曲／アルバム ${files.length} 曲）`);
+  if ("folder" in obj) $<HTMLInputElement>("al-folder").value = str(obj.folder);
+  for (const f of ALBUM_FIELDS) if (f in obj) $<HTMLInputElement>(`al-${f}`).value = str(obj[f]);
+  const trs = rows();
+  tracks.forEach((t, k) => {
+    const i = Number(t["#"] ?? k + 1) - 1;
+    if (!(i >= 0 && i < files.length)) throw new Error(`"#" が範囲外です: ${t["#"]}`);
+    if ("track" in t) cell(trs[i], "no").value = str(t.track);
+    if ("title" in t) cell(trs[i], "ti").value = str(t.title);
+    if ("file" in t) cell(trs[i], "fn").value = str(t.file).replace(/\.mp3$/i, "");
+    for (const f of PER_TRACK) if (f in t) extra[i][f] = str(t[f]);
+  });
+}
+
+const AI_PROMPT = `以下は音楽アルバムの情報（JSON）です。依頼に従って修正し、同じ形式の JSON だけを返してください。
+- キーの名前と "#" は変えない。曲の追加・削除はしない
+- 曲によって違う値（artist など）は各曲の側に書いてよい。アルバム全体の値は上に書く
+- file はファイル名（拡張子なし）。folder はフォルダ名。どちらも / \\ : * ? " < > | は使わない
+- 年・曲番号は数字。わからない値は元のまま
+
+依頼：（ここに依頼を書いてください）
+
+`;
+
+function showJson(on: boolean) {
+  $("al-form").hidden = on;
+  document.querySelector<HTMLElement>(".al-fields")!.hidden = on; // JSON 編集中はフォーム欄を隠す（二重編集を防ぐ）
+  $("al-json-box").hidden = !on;
+  $("al-json-toggle").textContent = on ? "フォームで編集" : "{ } JSON で編集";
+  if (on) jsonBox.value = JSON.stringify(toJson(), null, 2);
+}
+
+async function copy(text: string, what: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // クリップボード API が使えない環境向け
+    const t = document.createElement("textarea");
+    t.value = text;
+    document.body.append(t);
+    t.select();
+    document.execCommand("copy");
+    t.remove();
+  }
+  $("al-msg").textContent = `${what}をコピーしました`;
+}
+
+$("al-json-toggle").addEventListener("click", () => showJson($("al-json-box").hidden));
+$("al-json-copy").addEventListener("click", () => copy(jsonBox.value, "JSON "));
+$("al-json-prompt").addEventListener("click", () => copy(`${AI_PROMPT}\`\`\`json\n${jsonBox.value}\n\`\`\`\n`, "AI 用の指示と JSON "));
+$("al-json-apply").addEventListener("click", () => {
+  try {
+    fromJson(jsonBox.value);
+    showJson(false);
+    $("al-msg").textContent = "フォームに反映しました。内容を確認して「適用」してください";
+  } catch (e) {
+    $("al-msg").textContent = `⚠ ${e instanceof Error ? e.message : e}`;
+  }
+});
 
 // ---- 一括操作 ----
 const pad = (n: string) => n.padStart(Math.max(2, String(files.length).length), "0");

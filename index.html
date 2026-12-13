@@ -154,17 +154,28 @@
         </span>
         <button id="al-cover-file">画像ファイル…</button>
         <button id="al-cover-del">ジャケット削除</button>
+        <button id="al-json-toggle" class="left-auto">{ } JSON で編集</button>
         <input id="al-file" type="file" accept="image/*" hidden />
       </div>
-      <div class="al-table">
-        <table>
-          <thead><tr><th>#</th><th>曲名</th><th>ファイル名（.mp3）</th></tr></thead>
-          <tbody id="al-tracks"></tbody>
-        </table>
+      <div id="al-form" class="al-form">
+        <div class="al-table">
+          <table>
+            <thead><tr><th>#</th><th>曲名</th><th>ファイル名（.mp3）</th></tr></thead>
+            <tbody id="al-tracks"></tbody>
+          </table>
+        </div>
+        <div class="al-row">
+          <button id="al-renumber">番号を振り直す</button>
+          <button id="al-names">ファイル名を「番号 - 曲名」に</button>
+        </div>
       </div>
-      <div class="al-row">
-        <button id="al-renumber">番号を振り直す</button>
-        <button id="al-names">ファイル名を「番号 - 曲名」に</button>
+      <div id="al-json-box" class="al-form" hidden>
+        <textarea id="al-json" class="mono" spellcheck="false"></textarea>
+        <div class="al-row">
+          <button id="al-json-prompt" class="primary" title="AI チャットに貼り付ける指示文つき">AI 用の指示つきでコピー</button>
+          <button id="al-json-copy">JSON だけコピー</button>
+          <button id="al-json-apply" class="primary" title="貼り付けた JSON をフォームに反映（まだ書き込みません）">フォームに反映</button>
+        </div>
       </div>
       <div class="dlg-buttons">
         <button id="al-apply" class="primary">適用</button>
