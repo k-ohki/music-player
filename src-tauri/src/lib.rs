@@ -1,11 +1,13 @@
 mod ai;
 mod db;
 mod edit;
+mod media;
 mod organize;
+mod player;
 
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex, MutexGuard};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 struct Db(Arc<Mutex<Connection>>);
 
@@ -17,11 +19,6 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 
 fn lock(m: &Mutex<Connection>) -> CmdResult<MutexGuard<'_, Connection>> {
     m.lock().map_err(err)
-}
-
-/// audio 要素から読めるように、フォルダをアセットプロトコルの許可範囲に追加
-fn allow_dir(app: &AppHandle, path: &str) -> CmdResult<()> {
-    app.asset_protocol_scope().allow_directory(path, true).map_err(err)
 }
 
 /// スキャンは時間がかかるので UI スレッド外で実行
@@ -43,8 +40,7 @@ async fn scan(db: &Db, folders: Vec<db::Folder>) -> CmdResult<db::ScanResult> {
 }
 
 #[tauri::command]
-async fn add_folder(app: AppHandle, db: State<'_, Db>, path: String) -> CmdResult<db::ScanResult> {
-    allow_dir(&app, &path)?;
+async fn add_folder(db: State<'_, Db>, path: String) -> CmdResult<db::ScanResult> {
     let id = db::add_folder(&*lock(&db.0)?, &path).map_err(err)?;
     scan(&db, vec![db::Folder { id, path }]).await
 }
@@ -65,6 +61,33 @@ fn mark_played(db: State<'_, Db>, id: i64) -> CmdResult<()> {
     db::mark_played(&*lock(&db.0)?, id).map_err(err)
 }
 
+// ---------------- 再生（エンジンは Rust 側。曲の並びと次の曲はフロントが決める） ----------------
+
+#[tauri::command]
+fn player_load(p: State<'_, player::Engine>, item: player::Item, at: f64, play: bool) {
+    p.load(item, at, play);
+}
+
+#[tauri::command]
+fn player_next(p: State<'_, player::Engine>, item: Option<player::Item>) {
+    p.set_next(item);
+}
+
+#[tauri::command]
+fn player_seek(p: State<'_, player::Engine>, at: f64) {
+    p.seek(at);
+}
+
+#[tauri::command]
+fn player_pause(p: State<'_, player::Engine>, paused: bool) {
+    p.set_paused(paused);
+}
+
+#[tauri::command]
+fn player_volume(p: State<'_, player::Engine>, v: f32) {
+    p.set_volume(v);
+}
+
 // ---------------- アルバム編集（タグ・名前の変更と取り消し） ----------------
 
 #[tauri::command]
@@ -73,7 +96,7 @@ async fn read_album(dir: String) -> CmdResult<Vec<edit::FileTags>> {
 }
 
 /// 検証 → 実行 → 取り消し情報を保存 → DB のパスを更新 → 再スキャン
-async fn run_ops(app: &AppHandle, db: &Db, ops: Vec<edit::Op>, keep_undo: bool) -> CmdResult<db::ScanResult> {
+async fn run_ops(db: &Db, ops: Vec<edit::Op>, keep_undo: bool) -> CmdResult<db::ScanResult> {
     let errs = edit::validate(&ops);
     if !errs.is_empty() {
         return Err(errs.join("\n"));
@@ -91,9 +114,6 @@ async fn run_ops(app: &AppHandle, db: &Db, ops: Vec<edit::Op>, keep_undo: bool) 
         for op in &ops {
             if let edit::Op::Rename { from, to } = op {
                 db::rename_paths(&c, from, to).map_err(err)?;
-                if std::path::Path::new(to).is_dir() {
-                    allow_dir(app, to)?;
-                }
             }
         }
         db::list_folders(&c).map_err(err)?
@@ -102,15 +122,15 @@ async fn run_ops(app: &AppHandle, db: &Db, ops: Vec<edit::Op>, keep_undo: bool) 
 }
 
 #[tauri::command]
-async fn apply_changes(app: AppHandle, db: State<'_, Db>, ops: Vec<edit::Op>) -> CmdResult<db::ScanResult> {
-    run_ops(&app, &db, ops, true).await
+async fn apply_changes(db: State<'_, Db>, ops: Vec<edit::Op>) -> CmdResult<db::ScanResult> {
+    run_ops(&db, ops, true).await
 }
 
 #[tauri::command]
-async fn undo_changes(app: AppHandle, db: State<'_, Db>) -> CmdResult<db::ScanResult> {
+async fn undo_changes(db: State<'_, Db>) -> CmdResult<db::ScanResult> {
     let saved = db::kv_get(&*lock(&db.0)?, "undo").map_err(err)?.ok_or("取り消せる変更はありません")?;
     let ops: Vec<edit::Op> = serde_json::from_str(&saved).map_err(err)?;
-    run_ops(&app, &db, ops, false).await // 取り消しの取り消しはしない
+    run_ops(&db, ops, false).await // 取り消しの取り消しはしない
 }
 
 // ---------------- ジャケット（アプリのデータフォルダに保存。音楽フォルダには書かない） ----------------
@@ -375,10 +395,12 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let conn = db::open(&dir.join("library.db"))?;
-            // 登録済みフォルダを起動時に再許可
-            for f in db::list_folders(&conn)? {
-                let _ = app.asset_protocol_scope().allow_directory(&f.path, true);
-            }
+            media::init(app.handle());
+            let h = app.handle().clone();
+            app.manage(player::Engine::new(move |ev| {
+                media::update(&h, &ev);
+                let _ = h.emit("player", ev);
+            }));
             app.manage(Db(Arc::new(Mutex::new(conn))));
             let covers = dir.join("covers");
             std::fs::create_dir_all(&covers)?;
@@ -390,6 +412,11 @@ pub fn run() {
             rescan_all,
             list_tracks,
             mark_played,
+            player_load,
+            player_next,
+            player_seek,
+            player_pause,
+            player_volume,
             list_playlists,
             create_playlist,
             rename_playlist,

@@ -23,6 +23,11 @@ walkdir = "2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
+cpal = "0.18.2"
+rubato = "5.1.1"
+ringbuf = "0.6.0"
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [profile.release]
 opt-level = "s"

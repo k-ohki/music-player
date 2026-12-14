@@ -2,6 +2,7 @@ import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openAlbum, dirOf } from "./album";
 import { openOrganizer } from "./org";
+import { player } from "./player";
 
 type Track = {
   id: number;
@@ -20,7 +21,6 @@ type ScanResult = { added: number; updated: number; removed: number };
 type Repeat = "off" | "all" | "one";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const audio = $<HTMLAudioElement>("audio");
 const listEl = $<HTMLOListElement>("list");
 const seek = $<HTMLInputElement>("seek");
 const volume = $<HTMLInputElement>("volume");
@@ -145,8 +145,8 @@ function renderNow() {
   cv.hidden = !url;
   if (url) cv.src = url;
   updateMarquee();
-  $("play").textContent = audio.paused ? "▶" : "⏸";
-  $("state").textContent = !current ? "STOP" : audio.paused ? "PAUSE" : "PLAY";
+  $("play").textContent = player.paused ? "▶" : "⏸";
+  $("state").textContent = !current ? "STOP" : player.paused ? "PAUSE" : "PLAY";
   $("shuffle").classList.toggle("on", shuffle);
   $("repeat").classList.toggle("on", repeat !== "off");
   $("repeat").textContent = repeat === "one" ? "↻1" : "↻";
@@ -276,7 +276,10 @@ async function switchView(key: string) {
 async function savePlaylist(next: Track[], keepSel: number[] = []) {
   await invoke("set_playlist_tracks", { id: plId(), trackIds: next.map((t) => t.id) });
   all = next;
-  if (queueKey === view) queue = all.slice();
+  if (queueKey === view) {
+    queue = all.slice();
+    sendNext();
+  }
   await loadPlaylists();
   applyFilter();
   selected = new Set(keepSel);
@@ -421,24 +424,41 @@ listEl.addEventListener("drop", (e) => {
   dragIdx = [];
 });
 
-// ---- 再生 ----
-/** 曲をセットする。startAt を渡すと一時停止状態でその位置に合わせる（続き再生用） */
-function load(t: Track, startAt?: number) {
+// ---- 再生（音は Rust 側のエンジン。ここでは曲の並びと次の曲を決める） ----
+let shuffleNext: Track | null = null; // シャッフルで次に流す曲（先に決めてエンジンに先読みさせる）
+
+function setCurrent(t: Track) {
   current = t;
-  audio.src = convertFileSrc(t.path);
-  if (startAt) audio.addEventListener("loadedmetadata", () => (audio.currentTime = startAt), { once: true });
-  if ("mediaSession" in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist ?? "", album: t.album ?? "" });
-  }
-  if (!startAt) saveResume();
+  shuffleNext = null;
   renderNow();
   listEl.querySelector("li.active")?.scrollIntoView({ block: "nearest" });
 }
 
-function playTrack(t: Track) {
-  load(t);
-  audio.play().catch((e) => { setStatus(`再生できません: ${t.path}`); console.error(e); });
+/** 曲を読み込む。play が false なら一時停止のまま at の位置で待つ（続き再生・停止用） */
+function load(t: Track, at = 0, play = false) {
+  player.load(t, at, play).catch(fail);
+  setCurrent(t);
+  sendNext();
+  saveResume();
 }
+
+const playTrack = (t: Track) => load(t, 0, true);
+
+/** 今の曲が終わったら途切れずに続ける曲（リピート・シャッフルを反映） */
+function peekNext(): Track | null {
+  if (!current || !queue.length) return null;
+  if (repeat === "one") return current;
+  const cur = queue.findIndex((t) => t.id === current!.id);
+  if (shuffle && queue.length > 1) {
+    while (!shuffleNext || !queue.includes(shuffleNext) || shuffleNext === queue[cur]) {
+      shuffleNext = queue[Math.floor(Math.random() * queue.length)];
+    }
+    return shuffleNext;
+  }
+  return queue[cur + 1] ?? (repeat === "all" ? queue[0] : null);
+}
+
+const sendNext = () => player.setNext(peekNext()).catch(fail);
 
 /** 表示中のリストをキューにして i 番目から再生 */
 function playFromList(i: number) {
@@ -452,7 +472,8 @@ function step(dir: 1 | -1) {
   const cur = current ? queue.findIndex((t) => t.id === current!.id) : -1;
   let n = cur + dir;
   if (shuffle && queue.length > 1) {
-    do n = Math.floor(Math.random() * queue.length); while (n === cur);
+    n = dir === 1 && shuffleNext ? queue.indexOf(shuffleNext) : -1;
+    while (n < 0 || n === cur) n = Math.floor(Math.random() * queue.length);
   } else if (n >= queue.length) {
     if (repeat !== "all") return stop();
     n = 0;
@@ -462,32 +483,38 @@ function step(dir: 1 | -1) {
   playTrack(queue[n]);
 }
 
+/** 停止：今の曲の先頭に戻して一時停止 */
 function stop() {
-  audio.pause();
-  audio.currentTime = 0;
-  saveResume();
+  if (current) load(current);
+  renderNow();
+}
+
+function setPaused(p: boolean) {
+  if (!current) return;
+  player.setPaused(p).catch(fail);
+  if (p) saveResume();
   renderNow();
 }
 
 function togglePlay() {
-  if (current) audio.paused ? audio.play() : audio.pause();
+  if (current) setPaused(!player.paused);
   else if (tracks.length) playFromList(selected.size ? Math.min(...selected) : 0);
 }
 
 function prev() {
-  if (audio.currentTime > 3) audio.currentTime = 0; // 3秒以上再生していたら曲頭へ
+  if (player.pos > 3) player.seek(0).catch(fail); // 3秒以上再生していたら曲頭へ
   else step(-1);
 }
 
 const setVolume = (v: number) => {
   volume.value = String(Math.max(0, Math.min(100, v)));
-  audio.volume = Number(volume.value) / 100;
+  player.setVolume(Number(volume.value) / 100).catch(fail);
   store.set("volume", volume.value);
 };
 
 // ---- 続き再生：曲・位置・キューの元リストを保存し、起動時に一時停止状態で復元 ----
 function saveResume() {
-  if (current) store.set("resume", JSON.stringify({ id: current.id, pos: audio.currentTime || 0, key: queueKey }));
+  if (current) store.set("resume", JSON.stringify({ id: current.id, pos: player.pos, key: queueKey }));
 }
 
 async function restoreResume() {
@@ -499,36 +526,62 @@ async function restoreResume() {
   queue = list;
   queueKey = r.key;
   load(t, r.pos);
-  $("time").textContent = fmt(r.pos);
+  renderTime();
 }
 
 // ---- イベント ----
 let lastSaved = 0;
 let showRemain = store.get("remain") === "true";
 const renderTime = () =>
-  ($("time").textContent = showRemain && audio.duration
-    ? `-${fmt(audio.duration - audio.currentTime)}`
-    : fmt(audio.currentTime));
+  ($("time").textContent = showRemain && player.dur ? `-${fmt(player.dur - player.pos)}` : fmt(player.pos));
 $("time").addEventListener("click", () => { showRemain = !showRemain; store.set("remain", String(showRemain)); renderTime(); });
 
-audio.addEventListener("timeupdate", () => {
-  renderTime();
-  if (!seeking && audio.duration) seek.value = String((audio.currentTime / audio.duration) * 1000);
-  if (Math.abs(audio.currentTime - lastSaved) >= 5) { lastSaved = audio.currentTime; saveResume(); }
-});
-audio.addEventListener("play", renderNow);
-audio.addEventListener("pause", () => { saveResume(); renderNow(); });
-audio.addEventListener("ended", () => {
-  if (current) invoke("mark_played", { id: current.id }).catch(console.error);
-  if (repeat === "one") { audio.currentTime = 0; audio.play(); }
-  else step(1);
-});
-audio.addEventListener("error", () => current && setStatus(`読み込みエラー: ${current.path}`));
+player.listen({
+  track(id, auto) {
+    if (!auto) return renderNow(); // 自分で読み込んだ曲
+    // 前の曲から途切れずに移った
+    if (current) invoke("mark_played", { id: current.id }).catch(console.error);
+    const t = queue.find((x) => x.id === id);
+    if (t) setCurrent(t);
+    sendNext();
+    saveResume();
+  },
+  time() {
+    renderTime();
+    if (!seeking && player.dur) seek.value = String((player.pos / player.dur) * 1000);
+    if (Math.abs(player.pos - lastSaved) >= 5) { lastSaved = player.pos; saveResume(); }
+  },
+  ended() {
+    if (current) invoke("mark_played", { id: current.id }).catch(console.error);
+    stop();
+  },
+  error(id, msg) {
+    const t = queue.find((x) => x.id === id);
+    setStatus(`再生できません: ${t?.path ?? id}（${msg}）`);
+    if (id === current?.id) player.paused = true; // 今の曲が開けなかった
+    if (!t || id === current?.id) return renderNow();
+    // 次の曲が開けなかった：その次を渡す
+    const i = queue.indexOf(t);
+    const after = shuffle ? null : (queue[i + 1] ?? (repeat === "all" ? queue[0] : null));
+    shuffleNext = null;
+    player.setNext(shuffle ? peekNext() : after?.id === id ? null : after).catch(fail);
+  },
+  reset(id, pos) {
+    if (current?.id === id) load(current, pos, !player.paused);
+  },
+  media(a) {
+    if (a === "play" || a === "pause") setPaused(a === "pause");
+    else if (a === "toggle") togglePlay();
+    else if (a === "next") step(1);
+    else if (a === "prev") prev();
+    else if (a === "stop") stop();
+  },
+}).catch(fail);
 window.addEventListener("beforeunload", saveResume);
 
 seek.addEventListener("input", () => (seeking = true));
 seek.addEventListener("change", () => {
-  if (audio.duration) audio.currentTime = (Number(seek.value) / 1000) * audio.duration;
+  if (player.dur) player.seek((Number(seek.value) / 1000) * player.dur).catch(fail);
   seeking = false;
 });
 volume.addEventListener("input", () => setVolume(Number(volume.value)));
@@ -540,11 +593,12 @@ on("stop", stop);
 on("settings-btn", openSettings);
 on("prev", prev);
 on("next", () => step(1));
-on("shuffle", () => { shuffle = !shuffle; store.set("shuffle", String(shuffle)); renderNow(); });
+on("shuffle", () => { shuffle = !shuffle; shuffleNext = null; store.set("shuffle", String(shuffle)); renderNow(); sendNext(); });
 on("repeat", () => {
   repeat = repeat === "off" ? "all" : repeat === "all" ? "one" : "off";
   store.set("repeat", repeat);
   renderNow();
+  sendNext();
 });
 on("add", addFolder);
 on("rescan", () => scan("rescan_all"));
@@ -598,14 +652,6 @@ document.addEventListener("keydown", (e) => {
   else if (key === "arrowup") setVolume(+volume.value + 5);
   else if (key === "arrowdown") setVolume(+volume.value - 5);
 });
-
-if ("mediaSession" in navigator) {
-  const ms = navigator.mediaSession;
-  ms.setActionHandler("play", () => audio.play());
-  ms.setActionHandler("pause", () => audio.pause());
-  ms.setActionHandler("previoustrack", prev);
-  ms.setActionHandler("nexttrack", () => step(1));
-}
 
 // ---- 起動 ----
 applyUi();
