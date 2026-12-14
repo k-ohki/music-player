@@ -41,7 +41,7 @@ fn get(tag: &Id3v2Tag, f: &str) -> String {
         "year" => tag.year().map(|n| n.to_string()),
         _ => None,
     };
-    v.unwrap_or_default()
+    v.map(crate::text::fix_owned).unwrap_or_default()
 }
 
 fn set(tag: &mut Id3v2Tag, f: &str, v: &str) -> Result<(), String> {
@@ -74,11 +74,35 @@ fn load(path: &Path) -> Result<Id3v2Tag, String> {
     let err = |e: lofty::error::LoftyError| format!("{}: {e}", path.display());
     let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mpeg = lofty::mpeg::MpegFile::read_from(&mut file, ParseOptions::new()).map_err(err)?;
-    if let Some(t) = mpeg.id3v2() {
-        return Ok(t.clone());
+    let mut tag = match mpeg.id3v2() {
+        Some(t) => t.clone(),
+        None => {
+            let tf = Probe::open(path).and_then(|p| p.read()).map_err(err)?;
+            tf.first_tag().cloned().map(Id3v2Tag::from).unwrap_or_default()
+        }
+    };
+    fix_text(&mut tag);
+    Ok(tag)
+}
+
+/// 化けた文字のテキストフレームを直す（書き戻すときに、化けたまま UTF-16 で保存しないように）
+fn fix_text(tag: &mut Id3v2Tag) {
+    let fixed: Vec<Frame<'static>> = (&*tag)
+        .into_iter()
+        .filter_map(|f| match f {
+            Frame::Text(t) => match crate::text::fix(&t.value) {
+                Cow::Owned(v) => {
+                    let id = FrameId::new(t.id().as_str().to_string()).ok()?;
+                    Some(Frame::Text(TextInformationFrame::new(id, TextEncoding::UTF16, v)))
+                }
+                Cow::Borrowed(_) => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for f in fixed {
+        tag.insert(f);
     }
-    let tf = Probe::open(path).and_then(|p| p.read()).map_err(err)?;
-    Ok(tf.first_tag().cloned().map(Id3v2Tag::from).unwrap_or_default())
 }
 
 pub fn read_tags(path: &Path) -> Result<BTreeMap<String, String>, String> {
