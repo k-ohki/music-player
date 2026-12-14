@@ -402,8 +402,8 @@ pub fn run() {
                 media::update(&h, &ev);
                 let _ = h.emit("player", ev);
             }));
-            fun::init(app.handle());
             app.manage(Db(Arc::new(Mutex::new(conn))));
+            fun::init(app.handle());
             let covers = dir.join("covers");
             std::fs::create_dir_all(&covers)?;
             app.asset_protocol_scope().allow_directory(&covers, false)?;

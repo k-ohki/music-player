@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { dirOf } from "../album";
 import { Renderer } from "./gl";
-import defaultDisc from "./disc-default.webp";
+import { cropper } from "./crop";
 import "./fun.css";
 
 type Opts = { open: boolean; mode: number; rpm: number; fps: number };
@@ -21,16 +21,19 @@ const opts = store.get();
 // ---- 画面 ----
 const panel = document.createElement("section");
 panel.className = "fun";
+panel.tabIndex = -1; // クリックでフォーカスし、貼り付けを受け取る
+panel.title = "盤面画像：マウスを乗せて ⌘/Ctrl+V で貼り付け、またはドロップ";
 panel.innerHTML = `<canvas></canvas>
   <div class="fun-ctl">
-    <button data-a="mode" title="盤の種類（ピクチャーディスク／特別デザイン）">盤</button>
+    <button data-a="mode" title="盤の種類（ピクチャーディスク／デザイン盤）">盤</button>
     <button data-a="speed" title="回る速さ">速</button>
-    <button data-a="img" title="特別デザインの画像を差し替え">画像…</button>
-    <button data-a="reset" title="特別デザインを同梱の画像に戻す">既定</button>
+    <button data-a="img" title="このアルバムの盤面画像を選ぶ（盤に画像を貼り付け・ドロップでも可）">盤面…</button>
+    <button data-a="del" title="このアルバムの盤面画像を削除（ジャケットから作る盤面に戻す）" hidden>削除</button>
   </div><input type="file" accept="image/*" hidden>`;
 document.querySelector(".lcd")!.after(panel);
 const canvas = panel.querySelector("canvas")!;
 const file = panel.querySelector<HTMLInputElement>("input[type=file]")!;
+const del = panel.querySelector<HTMLButtonElement>("[data-a=del]")!;
 
 const toggle = document.createElement("button");
 toggle.className = "toggle";
@@ -70,14 +73,6 @@ function start(gl: Renderer) {
   const bitmap = (b: Blob) => createImageBitmap(b).catch(() => null);
   const fromPath = async (p: string) => bitmap(new Blob([await invoke<ArrayBuffer>("fun_image", { path: p })]));
 
-  /** 同梱の盤の画像（同じオリジン。CSP の都合で fetch ではなく img で読む） */
-  async function bundled() {
-    const im = new Image();
-    im.src = defaultDisc;
-    await im.decode();
-    return createImageBitmap(im);
-  }
-
   let coverDir = "";
   async function showCover(path: string) {
     const dir = dirOf(path);
@@ -86,24 +81,29 @@ function start(gl: Renderer) {
     const list = await invoke<[string, string][]>("list_covers");
     const p = list.find(([d]) => d === dir)?.[1];
     const img = p ? await fromPath(p).catch(() => null) : null;
-    if (dir === coverDir) { gl.setImage("cover", img); wake(); }
+    if (dir !== coverDir) return;
+    gl.setImage("cover", img);
+    await loadDisc();
   }
 
+  /** アルバムの盤面画像。なければジャケットから作る（シェーダー側） */
   async function loadDisc() {
-    const p = await invoke<string | null>("fun_disc");
-    const img = p ? await fromPath(p) : await bundled();
+    const dir = coverDir;
+    const p = dir ? await invoke<string | null>("fun_disc", { dir }) : null;
+    const img = p ? await fromPath(p).catch(() => null) : null;
+    if (dir !== coverDir) return;
     gl.setImage("disc", img);
+    del.hidden = !img;
     wake();
   }
 
-  /** 選んだ画像を中心で正方形に切り抜き、1024px の WebP にして保存 */
-  async function saveDisc(f: File) {
-    const src = await createImageBitmap(f);
-    const s = Math.min(src.width, src.height), size = Math.min(1024, s);
-    const c = new OffscreenCanvas(size, size);
-    c.getContext("2d")!.drawImage(src, (src.width - s) / 2, (src.height - s) / 2, s, s, 0, 0, size, size);
-    const blob = await c.convertToBlob({ type: "image/webp", quality: 0.9 });
-    await invoke("fun_set_disc", { data: [...new Uint8Array(await blob.arrayBuffer())] });
+  /** 画像を円形のプレビューで切り抜き、今のアルバムの盤面として保存 */
+  async function setDisc(blob: Blob) {
+    const dir = coverDir;
+    if (!dir) return;
+    const out = await cropper(blob, dir.split(/[\\/]/).pop() ?? "");
+    if (!out) return;
+    await invoke("fun_set_disc", { dir, data: [...new Uint8Array(await out.arrayBuffer())] });
     opts.mode = 1;
     store.set(opts);
     await loadDisc();
@@ -165,13 +165,26 @@ function start(gl: Renderer) {
     if (a === "mode") opts.mode = 1 - opts.mode;
     else if (a === "speed") opts.rpm = SPEEDS[(SPEEDS.indexOf(opts.rpm) + 1) % SPEEDS.length];
     else if (a === "img") return file.click();
-    else if (a === "reset") invoke("fun_set_disc", { data: null }).then(loadDisc).catch(console.error);
+    else if (a === "del") invoke("fun_set_disc", { dir: coverDir, data: null }).then(loadDisc).catch(console.error);
     store.set(opts);
     wake();
   });
   file.addEventListener("change", () => {
-    if (file.files?.[0]) saveDisc(file.files[0]).catch(console.error);
+    if (file.files?.[0]) setDisc(file.files[0]).catch(console.error);
     file.value = "";
+  });
+  // 貼り付け：盤にマウスを乗せているか、クリックしてフォーカスしているとき（他のダイアログが開いていないとき）
+  document.addEventListener("paste", (e) => {
+    if (panel.hidden || document.querySelector("dialog[open]")) return;
+    if (!panel.matches(":hover") && !panel.contains(document.activeElement)) return;
+    const blob = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith("image/"))?.getAsFile();
+    if (blob) { e.preventDefault(); setDisc(blob).catch(console.error); }
+  });
+  panel.addEventListener("dragover", (e) => e.preventDefault());
+  panel.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const f = [...(e.dataTransfer?.files ?? [])].find((x) => x.type.startsWith("image/"));
+    if (f) setDisc(f).catch(console.error);
   });
   document.addEventListener("visibilitychange", apply);
   // 配色の切り替え（data-theme）に合わせる
@@ -179,5 +192,4 @@ function start(gl: Renderer) {
   new ResizeObserver(() => wake()).observe(canvas);
 
   apply();
-  loadDisc().catch(console.error);
 }

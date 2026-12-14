@@ -15,3 +15,18 @@
 }
 .fun:hover .fun-ctl { opacity: 0.9; }
 .fun-ctl button { font-size: calc(var(--fs) * 0.9); padding: 0 4px; height: auto; min-height: 0; }
+.fun:focus { outline: none; }
+.fun-crop { width: 340px; }
+.fun-crop small { font-weight: normal; opacity: 0.7; }
+.fun-crop-box { position: relative; width: 300px; height: 300px; margin: 0 auto 8px; }
+.fun-crop-box canvas { width: 300px; height: 300px; cursor: grab; display: block; }
+/* 盤の形（円）と中央のラベルの範囲を重ねて表示 */
+.fun-crop-box::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: 50%;
+  box-shadow: 0 0 0 200px #000a, inset 0 0 0 1px #fff8;
+  background: radial-gradient(circle, transparent 35.5%, #fff6 36%, transparent 36.5%);
+}
+.fun-crop-box { overflow: hidden; }
+.fun-crop label { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.fun-crop label input { flex: 1; }
+.fun-crop-btns { display: flex; justify-content: flex-end; gap: 6px; }

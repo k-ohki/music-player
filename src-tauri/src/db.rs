@@ -391,7 +391,7 @@ pub fn kv_set(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Re
 /// 再生回数・プレイリスト・ジャケットの対応はそのまま引き継がれる。
 pub fn rename_paths(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
     let sep = std::path::MAIN_SEPARATOR.to_string();
-    for (table, col) in [("tracks", "path"), ("folders", "path"), ("covers", "dir")] {
+    for (table, col) in [("tracks", "path"), ("folders", "path"), ("covers", "dir"), ("fun_discs", "dir")] {
         conn.execute(
             &format!(
                 "UPDATE {table} SET {col} = ?2 || substr({col}, length(?1) + 1)

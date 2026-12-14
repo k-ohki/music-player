@@ -14,7 +14,7 @@ precision highp float;
 in vec2 uv;
 out vec4 o;
 uniform sampler2D cover, disc;
-uniform float ang, mode, hasCover;
+uniform float ang, mode, hasCover, hasDisc;
 const float R = 0.97, LABEL = 0.36;
 vec2 tex(vec2 q, float r) { vec2 t = q * 0.5 / r + 0.5; return vec2(t.x, 1.0 - t.y); }
 void main() {
@@ -28,8 +28,15 @@ void main() {
     // ピクチャーディスク：ジャケットを盤全体に
     col = hasCover > 0.5 ? texture(cover, tex(q, R)).rgb : vec3(0.13);
   } else {
-    // 特別デザイン：盤の画像＋中央のラベルにジャケット
-    col = texture(disc, tex(q, R)).rgb;
+    // 特別デザイン：盤面画像＋中央のラベルにジャケット。
+    // 盤面画像がなければ、ジャケットの色を渦状にぼかして盤面を作る（盤と一緒に回る）
+    if (hasDisc > 0.5) col = texture(disc, tex(q, R)).rgb;
+    else if (hasCover > 0.5) {
+      float a = atan(q.y, q.x) / 6.2831853;
+      vec2 p = vec2(fract(a + r * 0.55), 0.15 + 0.7 * r);
+      col = textureLod(cover, p, 2.5).rgb;
+      col = clamp(mix(vec3(dot(col, vec3(0.3, 0.59, 0.11))), col, 1.5), 0.0, 1.0) * 0.9; // 色を少し鮮やかに
+    } else col = vec3(0.13);
     if (r < LABEL && hasCover > 0.5) col = texture(cover, tex(q, LABEL)).rgb;
     col *= 1.0 - 0.5 * (smoothstep(LABEL - aa, LABEL, r) - smoothstep(LABEL + 0.008, LABEL + 0.008 + aa, r));
   }
@@ -99,6 +106,7 @@ export class Renderer {
   private spec: WebGLProgram;
   private tex: { cover: WebGLTexture; disc: WebGLTexture };
   private hasCover = false;
+  private hasDisc = false;
   private u = new Map<string, WebGLUniformLocation | null>();
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -123,13 +131,14 @@ export class Renderer {
   setImage(which: "cover" | "disc", img: ImageBitmap | null) {
     const gl = this.gl;
     if (which === "cover") this.hasCover = !!img;
+    else this.hasDisc = !!img;
     if (!img) return;
     gl.activeTexture(which === "cover" ? gl.TEXTURE0 : gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.tex[which]);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); // 渦状の盤面で角度方向につなげる
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
@@ -147,6 +156,7 @@ export class Renderer {
     gl.uniform1f(this.loc(this.disc, "ang"), f.ang);
     gl.uniform1f(this.loc(this.disc, "mode"), f.mode);
     gl.uniform1f(this.loc(this.disc, "hasCover"), this.hasCover ? 1 : 0);
+    gl.uniform1f(this.loc(this.disc, "hasDisc"), this.hasDisc ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     const gap = Math.round(h * 0.12), sx = h + gap, sw = w - sx, pad = Math.round(h * 0.1);

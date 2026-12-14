@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
+use rusqlite::OptionalExtension;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct Fun {
@@ -20,6 +21,10 @@ const BANDS: usize = 24;
 
 /// エンジンの出力を受け取り、表示中だけ 30 回／秒スペクトラムを送る
 pub fn init(app: &AppHandle) {
+    // アルバムごとの盤面画像（フォルダ名の変更は db::rename_paths で追従）
+    if let Ok(c) = crate::lock(&app.state::<crate::Db>().0) {
+        let _ = c.execute_batch("CREATE TABLE IF NOT EXISTS fun_discs (dir TEXT PRIMARY KEY, file TEXT NOT NULL);");
+    }
     let (mut prod, mut cons) = HeapRb::<f32>::new(1 << 15).split();
     let engine = app.state::<Engine>();
     // 出力コールバック内で呼ばれる：モノラルにして積むだけ（確保なし）
@@ -90,11 +95,11 @@ pub fn fun_spectrum(fun: State<'_, Fun>, on: bool) {
     fun.on.store(on, Relaxed);
 }
 
-fn fun_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("fun"))
+fn discs_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("fun").join("discs"))
 }
 
-/// アプリのデータフォルダ内の画像（ジャケット・盤）を渡す。
+/// アプリのデータフォルダ内の画像（ジャケット・盤面）を渡す。
 /// asset URL の画像を WebGL に使うと別オリジン扱いで読めないため、バイト列で渡す
 #[tauri::command]
 pub fn fun_image(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
@@ -106,28 +111,46 @@ pub fn fun_image(app: AppHandle, path: String) -> Result<tauri::ipc::Response, S
     Ok(tauri::ipc::Response::new(std::fs::read(p).map_err(|e| e.to_string())?))
 }
 
-/// 差し替えた盤の画像のパス（なければ None ＝ 同梱の画像）
+/// アルバムの盤面画像のパス（なければ None：ジャケットから作る）
 #[tauri::command]
-pub fn fun_disc(app: AppHandle) -> Result<Option<String>, String> {
-    let p = fun_dir(&app)?.join("disc.webp");
-    Ok(p.exists().then(|| p.to_string_lossy().into()))
+pub fn fun_disc(app: AppHandle, db: State<'_, crate::Db>, dir: String) -> Result<Option<String>, String> {
+    let c = crate::lock(&db.0)?;
+    let f: Option<String> = c
+        .query_row("SELECT file FROM fun_discs WHERE dir = ?1", [&dir], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    f.map(|f| discs_dir(&app).map(|d| d.join(f).to_string_lossy().into_owned())).transpose()
 }
 
-/// 盤の画像を保存（None で同梱の画像に戻す）
+/// アルバムの盤面画像を保存（None で削除）。data は画面側で正方形に切り抜き済み
 #[tauri::command]
-pub fn fun_set_disc(app: AppHandle, data: Option<Vec<u8>>) -> Result<(), String> {
-    let dir = fun_dir(&app)?;
-    let p = dir.join("disc.webp");
+pub fn fun_set_disc(app: AppHandle, db: State<'_, crate::Db>, dir: String, data: Option<Vec<u8>>) -> Result<(), String> {
+    use std::hash::{BuildHasher, RandomState};
+    let base = discs_dir(&app)?;
+    let c = crate::lock(&db.0)?;
+    let old: Option<String> = c
+        .query_row("SELECT file FROM fun_discs WHERE dir = ?1", [&dir], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let e = |e: rusqlite::Error| e.to_string();
     match data {
         Some(bytes) => {
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            std::fs::write(p, bytes).map_err(|e| e.to_string())
+            std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+            let name = format!("{:016x}.webp", RandomState::new().hash_one(&dir));
+            std::fs::write(base.join(&name), bytes).map_err(|e| e.to_string())?;
+            c.execute("INSERT OR REPLACE INTO fun_discs(dir, file) VALUES (?1, ?2)", [&dir, &name]).map_err(e)?;
+            if old.as_deref().is_some_and(|o| o != name) {
+                let _ = std::fs::remove_file(base.join(old.unwrap()));
+            }
         }
         None => {
-            let _ = std::fs::remove_file(p);
-            Ok(())
+            c.execute("DELETE FROM fun_discs WHERE dir = ?1", [&dir]).map_err(e)?;
+            if let Some(o) = old {
+                let _ = std::fs::remove_file(base.join(o));
+            }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
