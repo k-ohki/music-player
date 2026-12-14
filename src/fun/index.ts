@@ -1,4 +1,4 @@
-// 遊び要素（play ブランチ）：回るレコード盤とスペクトラム。main.ts からは import 1 行だけ
+// 遊び要素（play ブランチ）：回るレコード盤と小さなレベルメーター。main.ts からは import 1 行だけ
 // 描画は GPU（WebGL2）。CPU はアニメーションの数値計算と、左右 2 つの音量の受け渡しだけ
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
