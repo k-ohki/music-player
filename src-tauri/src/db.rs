@@ -112,6 +112,23 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
              UPDATE tracks SET mtime = 0;",
         )?;
     }
+    // v0.3 までに読んだタグには、Shift_JIS が化けたままのものがある → 保存済みの文字列を直す
+    if kv_get(&conn, "text_fixed")?.is_none() {
+        let rows: Vec<(i64, String, Option<String>, Option<String>)> = conn
+            .prepare("SELECT id, title, artist, album FROM tracks")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        let tx = conn.unchecked_transaction()?;
+        for (id, t, a, b) in rows {
+            let f = |s: Option<String>| s.map(crate::text::fix_owned);
+            tx.execute(
+                "UPDATE tracks SET title = ?2, artist = ?3, album = ?4 WHERE id = ?1",
+                params![id, crate::text::fix_owned(t), f(a), f(b)],
+            )?;
+        }
+        tx.execute("INSERT OR REPLACE INTO kv(key, value) VALUES ('text_fixed', '1')", [])?;
+        tx.commit()?;
+    }
     Ok(conn)
 }
 
@@ -154,11 +171,12 @@ fn read_meta(path: &Path) -> Meta {
     m.sample_rate = pr.sample_rate().unwrap_or(0) as i64;
     m.channels = pr.channels().unwrap_or(0) as i64;
     if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-        if let Some(t) = tag.title().filter(|t| !t.trim().is_empty()) {
-            m.title = t.into_owned();
+        let text = |v: Option<std::borrow::Cow<str>>| v.map(|s| crate::text::fix_owned(s.into_owned())).filter(|s| !s.trim().is_empty());
+        if let Some(t) = text(tag.title()) {
+            m.title = t;
         }
-        m.artist = tag.artist().map(|s| s.into_owned()).filter(|s| !s.trim().is_empty());
-        m.album = tag.album().map(|s| s.into_owned()).filter(|s| !s.trim().is_empty());
+        m.artist = text(tag.artist());
+        m.album = text(tag.album());
         m.track_no = tag.track().map(|n| n as i64);
     }
     m
@@ -427,4 +445,12 @@ pub fn save_rule(conn: &Connection, name: &str, prompt: &str, json: &str) -> rus
 pub fn delete_rule(conn: &Connection, name: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM rules WHERE name = ?1", [name])?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    pub fn meta(p: &std::path::Path) -> (String, Option<String>, Option<String>) {
+        let m = super::read_meta(p);
+        (m.title, m.artist, m.album)
+    }
 }
