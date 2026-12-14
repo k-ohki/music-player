@@ -86,3 +86,5 @@ jobs:
         with:
           files: dist/**/*
           generate_release_notes: true
+          # v0.3.0-play.1 のようにハイフンを含むタグはプレリリース（「最新」にしない）
+          prerelease: ${{ contains(github.ref_name, '-') }}
