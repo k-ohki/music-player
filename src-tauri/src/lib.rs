@@ -420,7 +420,7 @@ pub fn run() {
             player_seek,
             player_pause,
             player_volume,
-            fun::fun_spectrum,
+            fun::fun_level,
             fun::fun_image,
             fun::fun_disc,
             fun::fun_set_disc,

@@ -152,11 +152,6 @@ impl Engine {
         self.sh.volume.store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
     }
 
-    /// 出力のサンプルレート
-    pub fn rate(&self) -> u32 {
-        self.sh.rate.load(Relaxed)
-    }
-
     pub fn set_tap(&self, tap: Option<Tap>) {
         *self.sh.tap.lock().unwrap() = tap;
     }

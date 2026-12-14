@@ -1,5 +1,5 @@
 // 遊び要素（play ブランチ）：回るレコード盤とスペクトラム。main.ts からは import 1 行だけ
-// 描画は GPU（WebGL2）。CPU はアニメーションの数値計算と、24 個の値の受け渡しだけ
+// 描画は GPU（WebGL2）。CPU はアニメーションの数値計算と、左右 2 つの音量の受け渡しだけ
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { dirOf } from "../album";
@@ -37,7 +37,7 @@ const del = panel.querySelector<HTMLButtonElement>("[data-a=del]")!;
 
 const toggle = document.createElement("button");
 toggle.className = "toggle";
-toggle.title = "レコード盤とスペクトラムを表示";
+toggle.title = "レコード盤を表示";
 toggle.textContent = "◉";
 document.getElementById("settings-btn")!.before(toggle);
 
@@ -56,7 +56,7 @@ function start(gl: Renderer) {
   // ---- 状態 ----
   let playing = false;
   let ang = 0, spin = 0;
-  const raw = new Float32Array(24), level = new Float32Array(24), peak = new Float32Array(24), hold = new Float32Array(24);
+  const raw = new Float32Array(2), level = new Float32Array(2), peak = new Float32Array(2), hold = new Float32Array(2);
   let colors = { lo: [0, 1, 0], hi: [1, 1, 0], off: [0.1, 0.1, 0.1] };
 
   function readColors() {
@@ -128,7 +128,7 @@ function start(gl: Renderer) {
     ang -= spin * (opts.rpm / 60) * Math.PI * 2 * dt;
     ang %= Math.PI * 2;
     let busy = spin > 0.002 || playing;
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < 2; i++) {
       // 上がるのは速く、下がるのはゆっくり
       level[i] = raw[i] > level[i] ? level[i] + (raw[i] - level[i]) * Math.min(1, dt * 30) : Math.max(raw[i], level[i] - dt * 0.8);
       if (level[i] >= peak[i]) { peak[i] = level[i]; hold[i] = 0.7; }
@@ -143,7 +143,7 @@ function start(gl: Renderer) {
     panel.hidden = !opts.open;
     toggle.classList.toggle("on", opts.open);
     store.set(opts);
-    invoke("fun_spectrum", { on: visible() }).catch(console.error);
+    invoke("fun_level", { on: visible() }).catch(console.error);
     if (visible()) { readColors(); wake(); }
   }
 
@@ -154,7 +154,7 @@ function start(gl: Renderer) {
     else if (e.kind === "pos" && e.playing !== undefined && e.playing !== playing) { playing = e.playing; wake(); }
     else if (e.kind === "ended") { playing = false; wake(); }
   });
-  listen<number[]>("fun-spectrum", ({ payload }) => {
+  listen<number[]>("fun-level", ({ payload }) => {
     payload.forEach((v, i) => (raw[i] = v / 255));
     wake();
   });

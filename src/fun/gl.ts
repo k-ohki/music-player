@@ -1,4 +1,4 @@
-// WebGL2 の描画：レコード盤とスペクトラム。どちらも全画面三角形 1 枚をシェーダーで塗るだけ
+// WebGL2 の描画：レコード盤と小さなレベルメーター。どちらも全画面三角形 1 枚をシェーダーで塗るだけ
 
 const VERT = `#version 300 es
 out vec2 uv;
@@ -55,15 +55,15 @@ void main() {
   o = vec4(col * mask, mask);
 }`;
 
-// スペクトラム：LED のセグメント。点灯は level、上端の点は peak
+// レベルメーター：左右 2 本の LED。点灯は level、上端の点は peak
 const SPEC = `#version 300 es
 precision highp float;
 in vec2 uv;
 out vec4 o;
-uniform float level[24], peak[24];
+uniform float level[2], peak[2];
 uniform vec3 lo, hi, off;
 uniform vec2 px; // 1 セルの大きさ（ピクセル）
-const float N = 24.0, S = 16.0;
+const float N = 2.0, S = 10.0;
 void main() {
   vec2 p = uv * 0.5 + 0.5;
   vec2 c = vec2(p.x * N, p.y * S);
@@ -142,7 +142,7 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
-  /** 左に正方形の盤、右にスペクトラム */
+  /** 中央に正方形の盤、右端に小さなレベルメーター */
   draw(f: Frame) {
     const gl = this.gl, c = this.canvas;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -151,7 +151,8 @@ export class Renderer {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    gl.viewport(0, 0, h, h);
+    const mw = Math.round(h * 0.05); // メーターの幅
+    gl.viewport(Math.max(0, Math.round((w - mw - h) / 2)), 0, h, h);
     gl.useProgram(this.disc);
     gl.uniform1f(this.loc(this.disc, "ang"), f.ang);
     gl.uniform1f(this.loc(this.disc, "mode"), f.mode);
@@ -159,16 +160,15 @@ export class Renderer {
     gl.uniform1f(this.loc(this.disc, "hasDisc"), this.hasDisc ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    const gap = Math.round(h * 0.12), sx = h + gap, sw = w - sx, pad = Math.round(h * 0.1);
-    if (sw < 40) return;
-    gl.viewport(sx, pad, sw, h - pad * 2);
+    const pad = Math.round(h * 0.3);
+    gl.viewport(w - mw, pad, mw, h - pad * 2);
     gl.useProgram(this.spec);
     gl.uniform1fv(this.loc(this.spec, "level"), f.level);
     gl.uniform1fv(this.loc(this.spec, "peak"), f.peak);
     gl.uniform3fv(this.loc(this.spec, "lo"), f.colors.lo);
     gl.uniform3fv(this.loc(this.spec, "hi"), f.colors.hi);
     gl.uniform3fv(this.loc(this.spec, "off"), f.colors.off);
-    gl.uniform2f(this.loc(this.spec, "px"), sw / 24, (h - pad * 2) / 16);
+    gl.uniform2f(this.loc(this.spec, "px"), mw / 2, (h - pad * 2) / 10);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }

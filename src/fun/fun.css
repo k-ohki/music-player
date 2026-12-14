@@ -1,7 +1,8 @@
-/* 遊び要素：レコード盤とスペクトラムのパネル */
+/* 遊び要素：レコード盤（と小さなレベルメーター）のパネル */
 .fun {
   position: relative;
-  height: calc(var(--row) * 6);
+  /* 盤は大きめ（以前の約 4 倍）。ウインドウの幅を超えない */
+  height: min(calc(var(--row) * 24), calc(100vw - var(--pad) * 3.5));
   margin: 0 var(--pad) var(--gap);
   background: var(--lcd-bg);
   border: 1px solid var(--edge);
