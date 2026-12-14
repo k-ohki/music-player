@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openAlbum, dirOf } from "./album";
 import { openOrganizer } from "./org";
 import { player } from "./player";
+import "./fun"; // 遊び要素（play ブランチ）
 
 type Track = {
   id: number;

@@ -1,6 +1,7 @@
 mod ai;
 mod db;
 mod edit;
+mod fun;
 mod media;
 mod organize;
 mod player;
@@ -401,6 +402,7 @@ pub fn run() {
                 media::update(&h, &ev);
                 let _ = h.emit("player", ev);
             }));
+            fun::init(app.handle());
             app.manage(Db(Arc::new(Mutex::new(conn))));
             let covers = dir.join("covers");
             std::fs::create_dir_all(&covers)?;
@@ -417,6 +419,10 @@ pub fn run() {
             player_seek,
             player_pause,
             player_volume,
+            fun::fun_spectrum,
+            fun::fun_image,
+            fun::fun_disc,
+            fun::fun_set_disc,
             list_playlists,
             create_playlist,
             rename_playlist,

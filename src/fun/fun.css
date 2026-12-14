@@ -1,0 +1,17 @@
+/* 遊び要素：レコード盤とスペクトラムのパネル */
+.fun {
+  position: relative;
+  height: calc(var(--row) * 6);
+  margin: 0 var(--pad) var(--gap);
+  background: var(--lcd-bg);
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  padding: calc(var(--pad) * 0.75);
+}
+.fun canvas { display: block; width: 100%; height: 100%; }
+.fun-ctl {
+  position: absolute; right: var(--pad); top: var(--pad);
+  display: flex; gap: 2px; opacity: 0; transition: opacity 0.2s;
+}
+.fun:hover .fun-ctl { opacity: 0.9; }
+.fun-ctl button { font-size: calc(var(--fs) * 0.9); padding: 0 4px; height: auto; min-height: 0; }
