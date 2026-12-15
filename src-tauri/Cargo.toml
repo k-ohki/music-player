@@ -28,6 +28,7 @@ cpal = "0.18.2"
 rubato = "5.1.1"
 ringbuf = "0.6.0"
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
+encoding_rs = "0.8.44"
 
 [profile.release]
 opt-level = "s"

@@ -4,6 +4,7 @@ mod edit;
 mod media;
 mod organize;
 mod player;
+mod text;
 
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex, MutexGuard};
