@@ -1,8 +1,11 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openAlbum, dirOf } from "./album";
 import { openOrganizer } from "./org";
 import { player } from "./player";
+import { onFileDrop, onOtherDrop } from "./drop";
 
 type Track = {
   id: number;
@@ -96,7 +99,7 @@ function renderList() {
         .join("")
     : tracks
         .map(
-          (t, i) => `<li data-i="${i}" draggable="${canReorder()}"><span class="n">${i + 1}.</span>
+          (t, i) => `<li data-i="${i}"><span class="n">${i + 1}.</span>
         <span class="t">${esc(label(t))}</span><span class="a">${esc(t.album ?? "")}</span>
         <span class="d">${fmt(t.duration_ms / 1000)}</span></li>`,
         )
@@ -384,45 +387,110 @@ async function deletePlaylist() {
   await switchView("lib");
 }
 
-// ---- 並べ替え（ドラッグ＆ドロップ） ----
-let dragIdx: number[] = [];
+// ---- 並べ替え（ドラッグ）。ファイルのドロップと両立するよう、HTML の drag ではなくポインター操作で ----
+let drag: { idx: number[]; y: number; moved: boolean } | null = null;
 const clearDropMarks = () =>
   listEl.querySelectorAll(".drop-before,.drop-after").forEach((el) => el.classList.remove("drop-before", "drop-after"));
 const rowOf = (e: Event) => (e.target as HTMLElement).closest("li");
 
-listEl.addEventListener("dragstart", (e) => {
+listEl.addEventListener("pointerdown", (e) => {
   const li = rowOf(e);
-  if (!li || !canReorder()) return e.preventDefault();
+  if (!li || !canReorder() || e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey) return;
   const i = Number(li.dataset.i);
-  dragIdx = selected.has(i) ? [...selected].sort((a, b) => a - b) : [i];
-  e.dataTransfer!.effectAllowed = "move";
-  e.dataTransfer!.setData("text/plain", "");
+  drag = { idx: selected.has(i) ? [...selected].sort((a, b) => a - b) : [i], y: e.clientY, moved: false };
 });
-listEl.addEventListener("dragover", (e) => {
-  if (!dragIdx.length) return;
-  e.preventDefault();
+document.addEventListener("pointermove", (e) => {
+  if (!drag || (!drag.moved && Math.abs(e.clientY - drag.y) < 5)) return;
+  drag.moved = true;
   clearDropMarks();
-  const li = rowOf(e);
+  const r = listEl.getBoundingClientRect();
+  if (e.clientY < r.top + 12) listEl.scrollTop -= 8; // 端に寄せたらスクロール
+  else if (e.clientY > r.bottom - 12) listEl.scrollTop += 8;
+  const li = document.elementFromPoint(r.left + 4, e.clientY)?.closest<HTMLElement>("#list li");
   if (!li) return;
-  const r = li.getBoundingClientRect();
-  li.classList.add(e.clientY < r.top + r.height / 2 ? "drop-before" : "drop-after");
+  const lr = li.getBoundingClientRect();
+  li.classList.add(e.clientY < lr.top + lr.height / 2 ? "drop-before" : "drop-after");
 });
-listEl.addEventListener("dragend", () => { dragIdx = []; clearDropMarks(); });
-listEl.addEventListener("drop", (e) => {
-  e.preventDefault();
-  const li = rowOf(e);
+document.addEventListener("pointerup", () => {
+  const d = drag;
+  drag = null;
+  if (!d?.moved) return;
+  const li = listEl.querySelector<HTMLElement>(".drop-before,.drop-after");
   const after = li?.classList.contains("drop-after");
   clearDropMarks();
-  if (!dragIdx.length) return;
+  if (!li) return;
+  // ドラッグの後のクリックで選択が変わらないようにする
+  listEl.addEventListener("click", (e) => e.stopImmediatePropagation(), { capture: true, once: true });
   // 並べ替え中は絞り込みなし → tracks と all の添字は同じ
-  const moving = new Set(dragIdx);
-  let to = li ? Number(li.dataset.i) + (after ? 1 : 0) : all.length;
-  to -= dragIdx.filter((i) => i < to).length; // 抜いた分だけ挿入位置を詰める
+  const moving = new Set(d.idx);
+  let to = Number(li.dataset.i) + (after ? 1 : 0);
+  to -= d.idx.filter((i) => i < to).length; // 抜いた分だけ挿入位置を詰める
   const next = all.filter((_, i) => !moving.has(i));
-  next.splice(to, 0, ...dragIdx.map((i) => all[i]));
-  savePlaylist(next, dragIdx.map((_, k) => to + k)).catch(fail);
-  dragIdx = [];
+  next.splice(to, 0, ...d.idx.map((i) => all[i]));
+  savePlaylist(next, d.idx.map((_, k) => to + k)).catch(fail);
 });
+
+// ---- 開いたファイル（ドロップ・「ファイルを開く」・関連付け） ----
+/** 「開いたファイル」プレイリストを置き換えて、先頭から再生（Winamp と同じ） */
+async function playFiles(paths: string[]) {
+  const ts = await invoke<Track[]>("open_files", { paths });
+  if (!ts.length) return setStatus("MP3 ファイルがありません");
+  const id = await invoke<number>("opened_playlist");
+  await invoke("set_playlist_tracks", { id, trackIds: ts.map((t) => t.id) });
+  await loadPlaylists();
+  await switchView(`pl:${id}`);
+  playFromList(0);
+}
+
+/** 表示中のプレイリストの末尾に追加 */
+async function appendFiles(paths: string[]) {
+  const ts = await invoke<Track[]>("open_files", { paths });
+  if (!ts.length) return setStatus("MP3 ファイルがありません");
+  await invoke("append_to_playlist", { id: Number(view.slice(3)), trackIds: ts.map((t) => t.id) });
+  await loadPlaylists();
+  await loadTracks();
+  if (queueKey === view) {
+    queue = all.slice();
+    sendNext();
+  }
+  setStatus(`${ts.length} 曲を追加しました`);
+}
+
+async function openDialog() {
+  const r = await open({ multiple: true, filters: [{ name: "MP3", extensions: ["mp3"] }] });
+  if (r?.length) await playFiles(r);
+}
+
+/** OS から渡されたファイル（起動時と、起動中に「このアプリで開く」をしたとき） */
+async function takeOpened() {
+  const paths = await invoke<string[]>("take_opened_files");
+  if (paths.length) await playFiles(paths);
+}
+
+onFileDrop(listEl, (paths) => (isPl() ? appendFiles(paths) : playFiles(paths)).catch(fail));
+onOtherDrop((paths) => playFiles(paths).catch(fail));
+listen("open-files", () => takeOpened().catch(fail)).catch(fail);
+
+// ---- プレイリストの表示・非表示（Winamp の PL ボタン）。隠すとウインドウをプレーヤー部分の高さに縮める ----
+async function showPlaylist(show: boolean) {
+  const win = getCurrentWindow();
+  const w = window.innerWidth;
+  if (!show && !document.body.classList.contains("pl-hidden")) store.set("plHeight", String(window.innerHeight));
+  document.body.classList.toggle("pl-hidden", !show);
+  $("pl-toggle").classList.toggle("on", show);
+  store.set("pl", show ? "1" : "0");
+  if (show) {
+    await win.setMinSize(new LogicalSize(300, 320));
+    await win.setSize(new LogicalSize(w, Math.max(320, Number(store.get("plHeight") ?? 560))));
+  } else {
+    const deck = document.querySelector<HTMLElement>(".deck")!;
+    const bottom = Math.max(...[...deck.children].map((c) => c.getBoundingClientRect().bottom));
+    const h = Math.ceil(bottom + parseFloat(getComputedStyle(deck).paddingBottom));
+    await win.setMinSize(new LogicalSize(300, h));
+    await win.setSize(new LogicalSize(w, h));
+  }
+}
+const togglePlaylist = () => showPlaylist(document.body.classList.contains("pl-hidden"));
 
 // ---- 再生（音は Rust 側のエンジン。ここでは曲の並びと次の曲を決める） ----
 let shuffleNext: Track | null = null; // シャッフルで次に流す曲（先に決めてエンジンに先読みさせる）
@@ -590,6 +658,8 @@ const on = (id: string, fn: () => unknown) =>
   $(id).addEventListener("click", () => Promise.resolve(fn()).catch(fail));
 on("play", togglePlay);
 on("stop", stop);
+on("open-btn", openDialog);
+on("pl-toggle", togglePlaylist);
 on("settings-btn", openSettings);
 on("prev", prev);
 on("next", () => step(1));
@@ -643,7 +713,16 @@ listEl.addEventListener("dblclick", (e) => {
 document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]") || (e.target instanceof HTMLInputElement && e.target.type !== "range")) return;
   const key = e.key.toLowerCase();
+  const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
   if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  // Winamp のキー：Z 前へ／X 再生／C 一時停止／V 停止／B 次へ／L 開く／Alt+E プレイリスト
+  else if (plain && e.code === "KeyZ") prev();
+  else if (plain && e.code === "KeyX") { if (!current) togglePlay(); else if (player.paused) setPaused(false); else player.seek(0).catch(fail); }
+  else if (plain && e.code === "KeyC") { if (current) setPaused(!player.paused); }
+  else if (plain && e.code === "KeyV") stop();
+  else if (plain && e.code === "KeyB") step(1);
+  else if (plain && e.code === "KeyL") openDialog().catch(fail);
+  else if (e.altKey && e.code === "KeyE") { e.preventDefault(); togglePlaylist().catch(fail); }
   else if (key === "enter" && selected.size) playFromList(Math.min(...selected));
   else if ((key === "delete" || key === "backspace") && isPl()) { e.preventDefault(); removeSelected().catch(fail); }
   else if ((e.ctrlKey || e.metaKey) && key === "a") { e.preventDefault(); selected = new Set(Array.from({ length: rowCount() }, (_, i) => i)); renderMarks(); }
@@ -665,4 +744,6 @@ view = store.get("view") ?? "lib";
   await loadTracks();
   await restoreResume();
   renderNow();
+  if (store.get("pl") === "0") await showPlaylist(false);
+  await takeOpened();
 })().catch(fail);
