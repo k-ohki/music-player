@@ -2,7 +2,8 @@
 // パスを受け取れるよう OS 側の仕組み（Tauri の drag-drop イベント）を使い、落とした位置の要素に渡す
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
-type Handler = (paths: string[]) => void;
+/** false を返すと受け取らず、ふつうのドロップ（onOtherDrop）に回す */
+type Handler = (paths: string[]) => unknown;
 const targets: { el: HTMLElement; fn: Handler }[] = [];
 let other: Handler = () => {};
 let hot: HTMLElement | null = null;
@@ -32,7 +33,8 @@ getCurrentWebview()
     if (p.type === "enter" || p.type === "over") mark(targetAt(p.position)?.el ?? null);
     else if (p.type === "drop") {
       mark(null);
-      targetAt(p.position)?.fn(p.paths);
+      const t = targetAt(p.position);
+      if (t && t.fn(p.paths) === false && t.el) other(p.paths);
     } else mark(null);
   })
   .catch(console.error);
