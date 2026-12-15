@@ -175,3 +175,8 @@ dialog.wide[open] { display: flex; }
   color: var(--text); background: var(--bg); border: 1px solid var(--edge); border-radius: 3px; user-select: text;
 }
 .left-auto { margin-left: auto; }
+
+/* ---- プレイリストの非表示（PL ボタン）とファイルのドロップ ---- */
+body.pl-hidden .pl-part, body.pl-hidden #list, body.pl-hidden .status { display: none; }
+.drop-hot { outline: 2px dashed var(--accent); outline-offset: -2px; }
+#list { user-select: none; }

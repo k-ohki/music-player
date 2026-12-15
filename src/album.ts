@@ -1,6 +1,7 @@
 // アルバム編集：ジャケット（貼り付け・トリミング）、アルバム共通のタグ、曲ごとのタイトル・番号・ファイル名、フォルダ名。
 // ジャケットはアプリのデータフォルダに保存し、音楽フォルダや mp3 には書き込まない。
 import { invoke } from "@tauri-apps/api/core";
+import { onFileDrop } from "./drop";
 
 type FileTags = { path: string; tags: Record<string, string> };
 type Op =
@@ -317,9 +318,9 @@ document.addEventListener("paste", (e) => {
   if (blob) { e.preventDefault(); loadImage(blob); }
 });
 const box = $("al-cover-box");
-box.addEventListener("dragover", (e) => e.preventDefault());
-box.addEventListener("drop", (e) => {
-  e.preventDefault();
-  const f = [...(e.dataTransfer?.files ?? [])].find((x) => x.type.startsWith("image/"));
-  if (f) loadImage(f);
+// Finder／エクスプローラーからのドロップ（パスで受け取り、Rust で読む）
+onFileDrop(box, (paths) => {
+  invoke<ArrayBuffer>("read_image_file", { path: paths[0] })
+    .then((b) => loadImage(new Blob([b])))
+    .catch((e) => ($("al-msg").textContent = String(e)));
 });

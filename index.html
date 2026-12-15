@@ -22,17 +22,19 @@
       <input id="seek" class="seek" type="range" min="0" max="1000" value="0" />
 
       <section class="bar">
-        <button id="prev" title="前へ (←)">⏮</button>
-        <button id="play" class="primary" title="再生/一時停止 (Space)">▶</button>
-        <button id="stop" title="停止">⏹</button>
-        <button id="next" title="次へ (→)">⏭</button>
+        <button id="prev" title="前へ (← / Z)">⏮</button>
+        <button id="play" class="primary" title="再生/一時停止 (Space / X・C)">▶</button>
+        <button id="stop" title="停止 (V)">⏹</button>
+        <button id="next" title="次へ (→ / B)">⏭</button>
+        <button id="open-btn" title="ファイルを開く (L)。Finder／エクスプローラーからのドロップでも開けます">⏏</button>
         <button id="shuffle" class="toggle" title="シャッフル">⤨</button>
         <button id="repeat" class="toggle" title="リピート">↻</button>
         <input id="volume" class="volume" type="range" min="0" max="100" value="80" title="音量 (↑↓)" />
+        <button id="pl-toggle" class="toggle on" title="プレイリストの表示／非表示 (Alt+E)">PL</button>
         <button id="settings-btn" title="表示設定">⚙</button>
       </section>
 
-      <section class="bar">
+      <section class="bar pl-part">
         <select id="source" title="表示するリスト"></select>
         <button id="pl-new" title="新規プレイリスト（選択中の曲を入れて作成）">新規</button>
         <button id="alb-edit" class="not-pl" title="選択したアルバムを編集（ジャケット・タグ・ファイル名）">✎♫</button>
@@ -42,7 +44,7 @@
         <button id="pl-delete" class="pl-only" title="プレイリストを削除">🗑</button>
       </section>
 
-      <section class="bar">
+      <section class="bar pl-part">
         <input id="search" type="search" placeholder="検索（曲名・アーティスト・アルバム）" />
         <button id="add" class="not-pl" title="フォルダを追加">＋</button>
         <button id="rescan" class="not-pl" title="再スキャン">⟳</button>

@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { dirOf } from "../album";
+import { onFileDrop } from "../drop";
 import { Renderer } from "./gl";
 import { cropper } from "./crop";
 import "./fun.css";
@@ -180,11 +181,10 @@ function start(gl: Renderer) {
     const blob = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith("image/"))?.getAsFile();
     if (blob) { e.preventDefault(); setDisc(blob).catch(console.error); }
   });
-  panel.addEventListener("dragover", (e) => e.preventDefault());
-  panel.addEventListener("drop", (e) => {
-    e.preventDefault();
-    const f = [...(e.dataTransfer?.files ?? [])].find((x) => x.type.startsWith("image/"));
-    if (f) setDisc(f).catch(console.error);
+  // Finder／エクスプローラーからのドロップ：画像なら盤面に。それ以外（音楽ファイル）はふつうのドロップとして再生
+  onFileDrop(panel, (paths) => {
+    if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(paths[0])) return false;
+    invoke<ArrayBuffer>("read_image_file", { path: paths[0] }).then((b) => setDisc(new Blob([b]))).catch(console.error);
   });
   document.addEventListener("visibilitychange", apply);
   // 配色の切り替え（data-theme）に合わせる

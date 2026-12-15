@@ -52,7 +52,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         );
         CREATE TABLE IF NOT EXISTS tracks (
             id          INTEGER PRIMARY KEY,
-            folder_id   INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+            -- NULL はライブラリ外のファイル（開いた・ドロップした曲。プレイリストからだけ使う）
+            folder_id   INTEGER REFERENCES folders(id) ON DELETE CASCADE,
             path        TEXT NOT NULL UNIQUE,
             title       TEXT NOT NULL,
             artist      TEXT,
@@ -112,6 +113,27 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
              UPDATE tracks SET mtime = 0;",
         )?;
     }
+    // v0.3 までは folder_id が必須だった → ライブラリ外のファイルを入れられるよう作り直す
+    let notnull: bool = conn.query_row("SELECT \"notnull\" FROM pragma_table_info('tracks') WHERE name = 'folder_id'", [], |r| r.get(0))?;
+    if notnull {
+        let sql: String = conn.query_row("SELECT sql FROM sqlite_master WHERE name = 'tracks'", [], |r| r.get(0))?;
+        let sql = regex::Regex::new(r"folder_id\s+INTEGER\s+NOT\s+NULL").unwrap().replace(&sql, "folder_id INTEGER");
+        let sql = sql.replacen("CREATE TABLE tracks", "CREATE TABLE tracks_new", 1);
+        // 作り直しでプレイリストの中身が消えないよう、外部キーを一時的に切る
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             BEGIN;
+             {sql};
+             INSERT INTO tracks_new SELECT * FROM tracks;
+             DROP TABLE tracks;
+             ALTER TABLE tracks_new RENAME TO tracks;
+             CREATE INDEX IF NOT EXISTS idx_tracks_folder ON tracks(folder_id);
+             COMMIT;
+             PRAGMA foreign_keys = ON;"
+        ))?;
+    }
+    // どのプレイリストにも入っていないライブラリ外の曲は消す
+    conn.execute("DELETE FROM tracks WHERE folder_id IS NULL AND id NOT IN (SELECT track_id FROM playlist_tracks)", [])?;
     // v0.3 までに読んだタグには、Shift_JIS が化けたままのものがある → 保存済みの文字列を直す
     if kv_get(&conn, "text_fixed")?.is_none() {
         let rows: Vec<(i64, String, Option<String>, Option<String>)> = conn
@@ -195,12 +217,13 @@ pub fn scan_folder(conn: &mut Connection, folder_id: i64, root: &str) -> rusqlit
     let tx = conn.transaction()?;
     let mut seen: HashSet<String> = HashSet::new();
     {
-        let mut get = tx.prepare("SELECT mtime FROM tracks WHERE path = ?1")?;
+        let mut get = tx.prepare("SELECT mtime, folder_id FROM tracks WHERE path = ?1")?;
         let mut upsert = tx.prepare(
             "INSERT INTO tracks(folder_id, path, title, artist, album, track_no, duration_ms, mtime,
                                 bitrate, sample_rate, channels)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(path) DO UPDATE SET
+               folder_id=COALESCE(tracks.folder_id, excluded.folder_id),
                title=excluded.title, artist=excluded.artist, album=excluded.album,
                track_no=excluded.track_no, duration_ms=excluded.duration_ms, mtime=excluded.mtime,
                bitrate=excluded.bitrate, sample_rate=excluded.sample_rate, channels=excluded.channels",
@@ -219,8 +242,9 @@ pub fn scan_folder(conn: &mut Connection, folder_id: i64, root: &str) -> rusqlit
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             seen.insert(path_s.clone());
-            let existing: Option<i64> = get.query_row([&path_s], |r| r.get(0)).optional()?;
-            if existing == Some(mtime) {
+            let existing: Option<(i64, Option<i64>)> = get.query_row([&path_s], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            // 変わっていなければ読まない（ライブラリ外として登録済みの曲は、ここでライブラリに入れる）
+            if matches!(existing, Some((m, Some(_))) if m == mtime) {
                 continue;
             }
             let m = read_meta(p);
@@ -249,7 +273,7 @@ pub fn scan_folder(conn: &mut Connection, folder_id: i64, root: &str) -> rusqlit
 
 pub fn list_tracks(conn: &Connection) -> rusqlite::Result<Vec<Track>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {TRACK_COLS} FROM tracks t
+        "SELECT {TRACK_COLS} FROM tracks t WHERE t.folder_id IS NOT NULL
          ORDER BY t.artist COLLATE NOCASE, t.album COLLATE NOCASE, t.track_no, t.title COLLATE NOCASE"
     ))?;
     let rows = st.query_map([], row_to_track)?;
@@ -447,8 +471,118 @@ pub fn delete_rule(conn: &Connection, name: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// 開いた・ドロップしたファイルとフォルダ（中の MP3 をパス順に）を曲として返す。
+/// ライブラリにない曲は「ライブラリ外」（folder_id なし）として登録する
+pub fn open_paths(conn: &mut Connection, paths: &[String]) -> rusqlite::Result<Vec<Track>> {
+    let mut files: Vec<std::path::PathBuf> = vec![];
+    for p in paths.iter().map(Path::new) {
+        if p.is_dir() {
+            let mut v: Vec<_> = WalkDir::new(p)
+                .follow_links(true)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_type().is_file() && is_mp3(e.path()))
+                .map(|e| e.into_path())
+                .collect();
+            v.sort();
+            files.extend(v);
+        } else if p.is_file() && is_mp3(p) {
+            files.push(p.to_path_buf());
+        }
+    }
+    let tx = conn.transaction()?;
+    let mut out = vec![];
+    {
+        let mut get = tx.prepare(&format!("SELECT {TRACK_COLS} FROM tracks t WHERE t.path = ?1"))?;
+        for f in files {
+            let path_s = f.to_string_lossy().into_owned();
+            if let Some(t) = get.query_row([&path_s], row_to_track).optional()? {
+                out.push(t);
+                continue;
+            }
+            let m = read_meta(&f);
+            let mtime = f
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            tx.execute(
+                "INSERT INTO tracks(folder_id, path, title, artist, album, track_no, duration_ms, mtime,
+                                    bitrate, sample_rate, channels)
+                 VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![path_s, m.title, m.artist, m.album, m.track_no, m.duration_ms, mtime, m.bitrate, m.sample_rate, m.channels],
+            )?;
+            out.push(get.query_row([&path_s], row_to_track)?);
+        }
+    }
+    tx.commit()?;
+    Ok(out)
+}
+
+/// 開いたファイルを入れるプレイリスト（なければ作る）
+pub fn opened_playlist(conn: &mut Connection) -> rusqlite::Result<i64> {
+    if let Some(id) = kv_get(conn, "opened_playlist")?.and_then(|v| v.parse::<i64>().ok()) {
+        if conn.prepare("SELECT 1 FROM playlists WHERE id = ?1")?.exists([id])? {
+            return Ok(id);
+        }
+    }
+    let id = create_playlist(conn, "開いたファイル", &[])?;
+    kv_set(conn, "opened_playlist", Some(&id.to_string()))?;
+    Ok(id)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_folder_id_and_keeps_playlists() {
+        let dir = std::env::temp_dir().join(format!("mp-db-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("old.db");
+        let _ = std::fs::remove_file(&p);
+        {
+            // v0.3 の形（folder_id 必須）を作る
+            let mut c = open(&p).unwrap();
+            c.execute_batch(
+                "PRAGMA foreign_keys = OFF; DROP TABLE tracks;
+                 CREATE TABLE tracks (id INTEGER PRIMARY KEY, folder_id   INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+                   path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, artist TEXT, album TEXT, track_no INTEGER,
+                   duration_ms INTEGER NOT NULL DEFAULT 0, bitrate INTEGER NOT NULL DEFAULT 0, sample_rate INTEGER NOT NULL DEFAULT 0,
+                   channels INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0);
+                 PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+            let f = add_folder(&c, "/m").unwrap();
+            c.execute("INSERT INTO tracks(folder_id, path, title) VALUES (?1, '/m/a.mp3', 'A')", [f]).unwrap();
+            let id = c.last_insert_rowid();
+            create_playlist(&mut c, "P", &[id]).unwrap();
+        }
+        let mut c = open(&p).unwrap();
+        let nn: bool = c.query_row("SELECT \"notnull\" FROM pragma_table_info('tracks') WHERE name = 'folder_id'", [], |r| r.get(0)).unwrap();
+        assert!(!nn);
+        let pl = list_playlists(&c).unwrap();
+        assert_eq!(playlist_tracks(&c, pl[0].id).unwrap().len(), 1, "プレイリストの中身が残る");
+        // ライブラリ外の曲：一覧には出ず、プレイリストにだけ入る
+        let Some(src) = crate::player::source::tests::split_mp3s() else { return };
+        let ts = open_paths(&mut c, &[src[0].parent().unwrap().to_string_lossy().into()]).unwrap();
+        assert_eq!(ts.len(), 3);
+        assert_eq!(list_tracks(&c).unwrap().len(), 1);
+        let op = opened_playlist(&mut c).unwrap();
+        assert_eq!(op, opened_playlist(&mut c).unwrap());
+        set_playlist_tracks(&mut c, op, &ts.iter().map(|t| t.id).collect::<Vec<_>>()).unwrap();
+        drop(c);
+        // 再起動後も残り、プレイリストから外れた曲は消える
+        let mut c = open(&p).unwrap();
+        assert_eq!(playlist_tracks(&c, op).unwrap().len(), 3);
+        set_playlist_tracks(&mut c, op, &[]).unwrap();
+        drop(c);
+        let c = open(&p).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
     pub fn meta(p: &std::path::Path) -> (String, Option<String>, Option<String>) {
         let m = super::read_meta(p);
         (m.title, m.artist, m.album)
