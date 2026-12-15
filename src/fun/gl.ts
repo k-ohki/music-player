@@ -28,17 +28,12 @@ void main() {
     // ピクチャーディスク：ジャケットを盤全体に
     col = hasCover > 0.5 ? texture(cover, tex(q, R)).rgb : vec3(0.13);
   } else {
-    // 特別デザイン：盤面画像＋中央のラベルにジャケット。
-    // 盤面画像がなければ、ジャケットの色を渦状にぼかして盤面を作る（盤と一緒に回る）
-    if (hasDisc > 0.5) col = texture(disc, tex(q, R)).rgb;
-    else if (hasCover > 0.5) {
-      float a = atan(q.y, q.x) / 6.2831853;
-      vec2 p = vec2(fract(a + r * 0.55), 0.15 + 0.7 * r);
-      col = textureLod(cover, p, 2.5).rgb;
-      col = clamp(mix(vec3(dot(col, vec3(0.3, 0.59, 0.11))), col, 1.5), 0.0, 1.0) * 0.9; // 色を少し鮮やかに
-    } else col = vec3(0.13);
-    if (r < LABEL && hasCover > 0.5) col = texture(cover, tex(q, LABEL)).rgb;
-    col *= 1.0 - 0.5 * (smoothstep(LABEL - aa, LABEL, r) - smoothstep(LABEL + 0.008, LABEL + 0.008 + aa, r));
+    // デザイン盤：盤面画像＋中央のラベルにジャケット。盤面画像がなければジャケットを丸く切り出して使う
+    if (hasDisc > 0.5) {
+      col = texture(disc, tex(q, R)).rgb;
+      if (r < LABEL && hasCover > 0.5) col = texture(cover, tex(q, LABEL)).rgb;
+    } else col = hasCover > 0.5 ? texture(cover, tex(q, R)).rgb : vec3(0.13);
+    if (hasDisc > 0.5) col *= 1.0 - 0.5 * (smoothstep(LABEL - aa, LABEL, r) - smoothstep(LABEL + 0.008, LABEL + 0.008 + aa, r));
   }
   // 溝：細かい縞は画素より細くなると消す（モアレを出さない）
   float gf = 460.0, fade = clamp(1.5 - aa * gf, 0.0, 1.0);
@@ -138,7 +133,7 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); // 渦状の盤面で角度方向につなげる
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
