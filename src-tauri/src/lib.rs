@@ -388,15 +388,77 @@ fn append_to_playlist(db: State<'_, Db>, id: i64, track_ids: Vec<i64>) -> CmdRes
     db::append_to_playlist(&mut *lock(&db.0)?, id, &track_ids).map_err(err)
 }
 
+// ---------------- 開いたファイル（関連付け・ドラッグ＆ドロップ・「ファイルを開く」） ----------------
+
+/// OS から渡されたファイルのうち、画面がまだ受け取っていないもの
+#[derive(Default)]
+struct Opened(Mutex<Vec<String>>);
+
+/// ファイルを渡す：画面ができていればイベントで、まだなら取っておく（起動時は take_opened_files で受け取る）
+fn hand_over(app: &AppHandle, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    app.state::<Opened>().0.lock().unwrap().extend(paths);
+    let _ = app.emit("open-files", ());
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn take_opened_files(opened: State<'_, Opened>) -> Vec<String> {
+    std::mem::take(&mut *opened.0.lock().unwrap())
+}
+
+/// ファイル・フォルダ（中の MP3）を曲として返す。ライブラリにない曲はライブラリ外として登録
+#[tauri::command]
+async fn open_files(db: State<'_, Db>, paths: Vec<String>) -> CmdResult<Vec<db::Track>> {
+    let db = db.inner().0.clone();
+    tauri::async_runtime::spawn_blocking(move || db::open_paths(&mut *lock(&db)?, &paths).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+/// 開いたファイルを入れるプレイリストの id
+#[tauri::command]
+fn opened_playlist(db: State<'_, Db>) -> CmdResult<i64> {
+    db::opened_playlist(&mut *lock(&db.0)?).map_err(err)
+}
+
+/// ドロップされた画像ファイルを読む（ジャケットなどの貼り付け用。画像の拡張子だけ）
+#[tauri::command]
+fn read_image_file(path: String) -> CmdResult<tauri::ipc::Response> {
+    let p = std::path::Path::new(&path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(&ext.as_str()) {
+        return Err("画像ファイルではありません".into());
+    }
+    if p.metadata().map_err(err)?.len() > 50 << 20 {
+        return Err("画像が大きすぎます".into());
+    }
+    Ok(tauri::ipc::Response::new(std::fs::read(p).map_err(err)?))
+}
+
+/// 起動引数のうち、存在するファイル・フォルダ（Windows で「このアプリで開く」をしたとき）
+fn file_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    args.into_iter().skip(1).filter(|a| !a.starts_with('-') && std::path::Path::new(a).exists()).collect()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 2 つ目の起動は、ファイルを今のウインドウに渡して終わる
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| hand_over(app, file_args(argv))))
         .plugin(tauri_plugin_dialog::init())
+        .manage(Opened::default())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let conn = db::open(&dir.join("library.db"))?;
             media::init(app.handle());
+            hand_over(app.handle(), file_args(std::env::args()));
             let h = app.handle().clone();
             app.manage(player::Engine::new(move |ev| {
                 media::update(&h, &ev);
@@ -438,8 +500,20 @@ pub fn run() {
             org_compile,
             org_preview,
             org_review,
-            check_ops
+            check_ops,
+            take_opened_files,
+            open_files,
+            opened_playlist,
+            read_image_file
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, _ev| {
+            // macOS：Finder の「このアプリで開く」・ダブルクリック
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _ev {
+                let paths = urls.iter().filter_map(|u| u.to_file_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect();
+                hand_over(_app, paths);
+            }
+        });
 }
